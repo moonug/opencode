@@ -5,11 +5,14 @@ import { SessionError } from "@opencode-ai/schema/session-error"
 import { Context, Effect, Layer, Stream } from "effect"
 import { Config } from "../config"
 import { EventV2 } from "../event"
+import { AgentV2 } from "../agent"
 import { makeLocationNode } from "@opencode-ai/util/effect/app-node"
 import { llmClient } from "../effect/app-node-platform"
 import { SessionEvent } from "./event"
 import type { SessionMessage } from "./message"
 import { SessionModelHeaders } from "./model-headers"
+import { SessionModelRequest } from "./model-request"
+import { SessionContext } from "./context"
 import { App } from "../app"
 import { SessionRunnerModel } from "./runner/model"
 import { SessionSchema } from "./schema"
@@ -67,13 +70,18 @@ type Dependencies = {
     readonly stream: (request: LLMRequest) => Stream.Stream<LLMEvent, LLMError>
   }
   readonly models: SessionRunnerModel.Interface
+  readonly modelRequests: SessionModelRequest.Interface
+  readonly context: SessionContext.Interface
   readonly config: Settings
 }
 
 export type AutoInput = {
   readonly session: SessionSchema.Info
+  readonly agent: AgentV2.ID
+  readonly modelRef: ModelV2.Ref
   readonly messages: readonly SessionMessage.Info[]
   readonly model: Model
+  readonly capabilities: ModelV2.Capabilities
   readonly cost: ModelV2.Info["cost"]
 }
 
@@ -85,7 +93,10 @@ export type ManualInput = {
 
 type Plan = {
   readonly session: SessionSchema.Info
+  readonly agent: AgentV2.ID
+  readonly modelRef: ModelV2.Ref
   readonly model: Model
+  readonly capabilities: ModelV2.Capabilities
   readonly cost: ModelV2.Info["cost"]
   readonly reason: SessionMessage.Compaction["reason"]
   readonly prompt: string
@@ -256,57 +267,61 @@ const make = (dependencies: Dependencies) => {
           })
         : Effect.void,
     )
-    yield* dependencies.llm
-      .stream(
-        LLM.request({
-          model: plan.model,
-          http: { headers: SessionModelHeaders.make(plan.session, dependencies.app) },
-          messages: [Message.user(plan.prompt)],
-          tools: [],
-        }),
-      )
-      .pipe(
-        Stream.runForEach((event) => {
-          if (LLMEvent.is.providerError(event))
-            failure = {
-              type: event.classification === "context-overflow" ? "provider.invalid-request" : "provider.error",
-              message: event.message,
-            }
-          if (LLMEvent.is.textDelta(event)) {
-            chunks.push(event.text)
-            return dependencies.events.publish(SessionEvent.Compaction.Delta, {
-              sessionID: plan.session.id,
-              text: event.text,
-            })
+    const prepared = yield* dependencies.modelRequests.apply({
+      sessionID: plan.session.id,
+      agent: plan.agent,
+      model: plan.modelRef,
+      capabilities: plan.capabilities,
+      kind: "compaction",
+      request: LLM.request({
+        model: plan.model,
+        http: { headers: SessionModelHeaders.make(plan.session, dependencies.app) },
+        messages: [Message.user(plan.prompt)],
+        tools: [],
+      }),
+    })
+    yield* dependencies.llm.stream(prepared.request).pipe(
+      Stream.runForEach((event) => {
+        if (LLMEvent.is.providerError(event))
+          failure = {
+            type: event.classification === "context-overflow" ? "provider.invalid-request" : "provider.error",
+            message: event.message,
           }
-          if (LLMEvent.is.stepFinish(event)) {
-            const step = SessionUsage.record(event.usage, plan.cost)
-            usage = usage ? SessionUsage.add(usage, step) : step
-          }
-          return Effect.void
+        if (LLMEvent.is.textDelta(event)) {
+          chunks.push(event.text)
+          return dependencies.events.publish(SessionEvent.Compaction.Delta, {
+            sessionID: plan.session.id,
+            text: event.text,
+          })
+        }
+        if (LLMEvent.is.stepFinish(event)) {
+          const step = SessionUsage.record(event.usage, plan.cost)
+          usage = usage ? SessionUsage.add(usage, step) : step
+        }
+        return Effect.void
+      }),
+      Effect.catchTag("LLM.Error", (error) =>
+        Effect.sync(() => {
+          failure = toSessionError(error)
         }),
-        Effect.catchTag("LLM.Error", (error) =>
-          Effect.sync(() => {
-            failure = toSessionError(error)
-          }),
-        ),
-        Effect.onInterrupt(() =>
-          recordUsage.pipe(
-            Effect.andThen(
-              plan.reason === "auto"
-                ? failed({
-                    sessionID: plan.session.id,
-                    reason: plan.reason,
-                    error: { type: "compaction.interrupted", message: "Compaction was interrupted" },
-                    inputID: plan.inputID,
-                  }).pipe(Effect.asVoid)
-                : Effect.void,
-            ),
+      ),
+      Effect.onInterrupt(() =>
+        recordUsage.pipe(
+          Effect.andThen(
+            plan.reason === "auto"
+              ? failed({
+                  sessionID: plan.session.id,
+                  reason: plan.reason,
+                  error: { type: "compaction.interrupted", message: "Compaction was interrupted" },
+                  inputID: plan.inputID,
+                }).pipe(Effect.asVoid)
+              : Effect.void,
           ),
         ),
-      )
+      ),
+    )
     yield* recordUsage
-    const summary = chunks.join("")
+    const summary = yield* prepared.completeText(chunks.join(""))
     if (failure || !summary.trim()) {
       const error = failure ?? { type: "compaction.failed" as const, message: "Compaction produced no summary" }
       return yield* failed({
@@ -329,7 +344,10 @@ const make = (dependencies: Dependencies) => {
     if (content)
       return yield* execute({
         session: input.session,
+        agent: input.agent,
+        modelRef: input.modelRef,
         model: input.model,
+        capabilities: input.capabilities,
         cost: input.cost,
         reason: "auto",
         ...content,
@@ -365,6 +383,17 @@ const make = (dependencies: Dependencies) => {
         error: { type: "compaction.unavailable", message: "Nothing to compact yet" },
         inputID: input.inputID,
       })
+    const selected = yield* dependencies.context.select(input.session.id).pipe(
+      Effect.catch((cause) =>
+        failed({
+          sessionID: input.session.id,
+          reason: "manual",
+          error: toSessionError(cause),
+          inputID: input.inputID,
+        }),
+      ),
+    )
+    if ("status" in selected) return selected
     const resolved = yield* dependencies.models.resolve(input.session).pipe(
       Effect.catch((cause) =>
         failed({
@@ -378,7 +407,10 @@ const make = (dependencies: Dependencies) => {
     if ("status" in resolved) return resolved
     return yield* execute({
       session: input.session,
+      agent: selected.agent.id,
+      modelRef: resolved.ref,
       model: resolved.model,
+      capabilities: resolved.capabilities,
       cost: resolved.cost,
       reason: "manual",
       inputID: input.inputID,
@@ -399,13 +431,23 @@ export const layer = Layer.effect(
     const llm = yield* LLMClient.Service
     const config = yield* Config.Service
     const models = yield* SessionRunnerModel.Service
+    const modelRequests = yield* SessionModelRequest.Service
+    const context = yield* SessionContext.Service
     const app = yield* App.Metadata
-    return make({ events, llm, models, config: settings(yield* config.entries()), app })
+    return make({ events, llm, models, modelRequests, context, config: settings(yield* config.entries()), app })
   }),
 )
 
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [EventV2.node, llmClient, Config.node, SessionRunnerModel.node, App.node],
+  deps: [
+    EventV2.node,
+    llmClient,
+    Config.node,
+    SessionRunnerModel.node,
+    SessionModelRequest.node,
+    SessionContext.node,
+    App.node,
+  ],
 })

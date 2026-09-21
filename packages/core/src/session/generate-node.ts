@@ -11,6 +11,7 @@ import { SessionContext } from "./context"
 import { SessionGenerate } from "./generate"
 import { SessionHistory } from "./history"
 import { SessionModelHeaders } from "./model-headers"
+import { SessionModelRequest } from "./model-request"
 import { SessionRunnerModel } from "./runner/model"
 import { ToolRegistry } from "../tool/registry"
 import PROMPT_DEFAULT from "./runner/prompt/base.txt"
@@ -25,6 +26,7 @@ export const layer = Layer.effect(
     const llm = yield* LLMClient.Service
     const models = yield* SessionRunnerModel.Service
     const registry = yield* ToolRegistry.Service
+    const modelRequests = yield* SessionModelRequest.Service
     const app = yield* App.Metadata
 
     return SessionGenerate.Service.of({
@@ -36,8 +38,10 @@ export const layer = Layer.effect(
         const promptCacheKey = /^ses_[0-9a-f]{64}$/.test(selection.session.id)
           ? selection.session.id.slice(4)
           : selection.session.id
-        const executableTools = yield* registry.materialize(selection.agent.info.permissions)
-        const toolDefinitions = executableTools.definitions
+        const executableTools = model.capabilities.tools
+          ? yield* registry.materialize(selection.agent.info.permissions)
+          : undefined
+        const toolDefinitions = executableTools?.definitions ?? []
         const toolsByName = new Map(toolDefinitions.map((tool) => [tool.name, tool]))
         const contextEvent = yield* hooks.trigger("session", "context", {
           sessionID: selection.session.id,
@@ -52,7 +56,10 @@ export const layer = Layer.effect(
             Message.user(input.prompt),
           ],
           tools: Object.fromEntries(
-            toolDefinitions.map((tool) => [tool.name, { description: tool.description, input: { ...tool.inputSchema } }]),
+            toolDefinitions.map((tool) => [
+              tool.name,
+              { description: tool.description, input: structuredClone(tool.inputSchema) },
+            ]),
           ),
         })
         const hookedTools = Object.entries(contextEvent.tools).flatMap(([name, tool]) => {
@@ -66,8 +73,13 @@ export const layer = Layer.effect(
           providerID: model.ref.providerID,
           modelID: model.ref.id,
         })
-        const response = yield* llm.generate(
-          LLM.request({
+        const prepared = yield* modelRequests.apply({
+          sessionID: selection.session.id,
+          agent: selection.agent.id,
+          model: model.ref,
+          capabilities: model.capabilities,
+          kind: "generate",
+          request: LLM.request({
             model: model.model,
             http: { headers: SessionModelHeaders.make(selection.session, app) },
             providerOptions: { openai: { promptCacheKey } },
@@ -76,9 +88,10 @@ export const layer = Layer.effect(
             tools: hookedTools,
             toolChoice: "none",
           }),
-        )
+        })
+        const response = yield* llm.generate(prepared.request)
         yield* Effect.logInfo("session generation usage diagnostic", { usage: response.usage })
-        return response.text
+        return yield* prepared.completeText(response.text)
       }),
     })
   }),
@@ -92,6 +105,7 @@ export const node = makeLocationNode({
     Database.node,
     PluginHooks.node,
     SessionRunnerModel.node,
+    SessionModelRequest.node,
     ToolRegistry.node,
     App.node,
     llmClient,

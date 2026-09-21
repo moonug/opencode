@@ -16,7 +16,13 @@ import { createLLMEventPublisher } from "@opencode-ai/core/session/runner/publis
 const sessionID = SessionV2.ID.make("ses_tool_event_test")
 const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
 
-const capture = (providerMetadataKey = "anthropic", options?: { readonly interruptProgress?: boolean }) => {
+const capture = (
+  providerMetadataKey = "anthropic",
+  options?: {
+    readonly interruptProgress?: boolean
+    readonly completeText?: (text: string) => Effect.Effect<string>
+  },
+) => {
   const published: Array<{ readonly type: string; readonly data: unknown }> = []
   const events: Pick<EventV2.Interface, "publish"> = {
     publish: (definition, data) => {
@@ -45,9 +51,24 @@ const capture = (providerMetadataKey = "anthropic", options?: { readonly interru
         providerID: ProviderV2.ID.opencode,
       },
       providerMetadataKey,
+      completeText: options?.completeText ?? ((text) => Effect.succeed(text)),
     }),
   }
 }
+
+test("completes text before publishing the durable text boundary", async () => {
+  const { published, publisher } = capture("anthropic", {
+    completeText: (text) => Effect.succeed(`[complete] ${text}`),
+  })
+  await Effect.runPromise(publisher.publish(LLMEvent.stepStart({ index: 0 })))
+  await Effect.runPromise(publisher.publish(LLMEvent.textStart({ id: "text-0" })))
+  await Effect.runPromise(publisher.publish(LLMEvent.textDelta({ id: "text-0", text: "partial" })))
+  await Effect.runPromise(publisher.publish(LLMEvent.textEnd({ id: "text-0" })))
+
+  expect(published.find((event) => event.type === "session.text.ended.1")?.data).toMatchObject({
+    text: "[complete] partial",
+  })
+})
 
 const call = LLMEvent.toolCall({ id: "call-image", name: "read", input: { path: "pixel.png" } })
 const result = LLMEvent.toolResult({

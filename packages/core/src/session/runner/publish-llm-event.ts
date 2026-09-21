@@ -20,6 +20,7 @@ type Input = {
   readonly providerMetadataKey: string
   readonly snapshot?: Snapshot.ID
   readonly assistantMessageID?: SessionMessage.ID
+  readonly completeText: (text: string) => Effect.Effect<string>
 }
 
 const record = (value: unknown): Record<string, unknown> =>
@@ -144,11 +145,12 @@ export const createLLMEventPublisher = (events: Pick<EventV2.Interface, "publish
     "text",
     (_textID, value, ordinal) =>
       Effect.gen(function* () {
+        const completed = yield* input.completeText(value)
         yield* events.publish(SessionEvent.Text.Ended, {
           sessionID: input.sessionID,
           assistantMessageID: yield* currentAssistantMessageID(),
           ordinal,
-          text: value,
+          text: completed,
         })
       }),
     true,
@@ -254,11 +256,7 @@ export const createLLMEventPublisher = (events: Pick<EventV2.Interface, "publish
   const failTools = Effect.fnUntraced(function* (error: SessionError.Error, mode: "all" | "hosted" | "uncalled") {
     let failed = false
     for (const [callID, tool] of tools) {
-      if (
-        tool.settled ||
-        (mode === "hosted" && !tool.providerExecuted) ||
-        (mode === "uncalled" && tool.called)
-      )
+      if (tool.settled || (mode === "hosted" && !tool.providerExecuted) || (mode === "uncalled" && tool.called))
         continue
       tool.settled = true
       failed = true

@@ -97,6 +97,73 @@ describe("fromPromise", () => {
     }),
   )
 
+  it.effect("forwards session messages and selection changes", () =>
+    Effect.gen(function* () {
+      const message = SessionMessage.User.make({
+        id: SessionMessage.ID.make("msg_selection"),
+        type: "user",
+        text: "Choose the build model",
+        time: { created: DateTime.makeUnsafe(0) },
+      })
+      let selectedAgent: string | undefined
+      let selectedModel: Model.Ref | undefined
+      let storedInstruction: unknown
+      const host = testHost({
+        session: {
+          messages: () => Effect.succeed([message]),
+          switchAgent: (input) => {
+            selectedAgent = input.agent
+            return Effect.succeed(undefined)
+          },
+          switchModel: (input) => {
+            selectedModel = input.model
+            return Effect.succeed(undefined)
+          },
+          instructions: {
+            entry: {
+              list: () => Effect.succeed([{ key: "planReviewModels", value: { build: "test/model" } }]),
+              put: (input) => {
+                storedInstruction = input.value
+                return Effect.succeed(undefined)
+              },
+              remove: () => Effect.succeed(undefined),
+            },
+          },
+        },
+      })
+
+      yield* PluginPromise.fromPromise(
+        Plugin.define({
+          id: "promise-session-selection",
+          setup: async (ctx) => {
+            await expect(ctx.session.messages({ sessionID: "ses_selection" })).resolves.toEqual([message])
+            await ctx.session.switchAgent({ sessionID: "ses_selection", agent: "build" })
+            await ctx.session.switchModel({
+              sessionID: "ses_selection",
+              model: { providerID: "test", id: "model", variant: "high" },
+            })
+            await expect(ctx.session.instructions.entry.list({ sessionID: "ses_selection" })).resolves.toEqual([
+              { key: "planReviewModels", value: { build: "test/model" } },
+            ])
+            await ctx.session.instructions.entry.put({
+              sessionID: "ses_selection",
+              key: "planReviewModels",
+              value: { build: "test/updated" },
+            })
+          },
+        }),
+      ).effect(host)
+
+      expect(selectedAgent).toBe("build")
+      expect(selectedModel).toEqual({
+        providerID: Provider.ID.make("test"),
+        id: Model.ID.make("model"),
+        variant: Model.VariantID.make("high"),
+      })
+      expect(storedInstruction).toEqual({ build: "test/updated" })
+    }),
+  )
+
   it.effect("forwards standard client reads", () =>
     Effect.gen(function* () {
       const plugin = yield* PluginV2.Service

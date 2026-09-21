@@ -42,4 +42,64 @@ describe("PluginHooks", () => {
       expect(event.messages).toEqual([Message.user("changed")])
     }),
   )
+
+  it.effect("disposes only the selected duplicate registration", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      let calls = 0
+      const callback = () => Effect.sync(() => void calls++)
+      const first = yield* hooks.register("session", "context", callback)
+      yield* hooks.register("session", "context", callback)
+      yield* first.dispose
+
+      yield* hooks.trigger("session", "context", {
+        sessionID: Session.ID.make("ses_hooks_duplicate"),
+        agent: Agent.ID.make("build"),
+        model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("model") }),
+        system: [],
+        messages: [],
+        tools: {},
+      })
+      expect(calls).toBe(1)
+    }),
+  )
+
+  it.effect("applies model and completed-text hooks", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "model.request", (event) =>
+        Effect.sync(() => {
+          event.system.push(SystemPart.make("hooked"))
+          event.messages = [Message.user("redacted")]
+        }),
+      )
+      yield* hooks.register("session", "text.complete", (event) =>
+        Effect.sync(() => {
+          event.text = `[restored] ${event.text}`
+        }),
+      )
+      const request = {
+        sessionID: Session.ID.make("ses_hooks_model"),
+        agent: Agent.ID.make("build"),
+        model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("model") }),
+        kind: "primary" as const,
+        system: [SystemPart.make("original")],
+        messages: [Message.user("secret")],
+        headers: {},
+      }
+      const completed = {
+        sessionID: request.sessionID,
+        agent: request.agent,
+        model: request.model,
+        kind: request.kind,
+        text: "partial",
+      }
+
+      expect(yield* hooks.trigger("session", "model.request", request)).toBe(request)
+      expect(request.system.map((part) => part.text)).toEqual(["original", "hooked"])
+      expect(request.messages).toEqual([Message.user("redacted")])
+      expect(yield* hooks.trigger("session", "text.complete", completed)).toBe(completed)
+      expect(completed.text).toBe("[restored] partial")
+    }),
+  )
 })

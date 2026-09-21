@@ -102,7 +102,15 @@ const layer = Layer.effect(
       const agent = loaded.agent
       const resolved = loaded.model
       const model = resolved.model
-      const compactionInput = { session, messages: loaded.messages, model, cost: resolved.cost }
+      const compactionInput = {
+        session,
+        agent: agent.id,
+        modelRef: resolved.ref,
+        messages: loaded.messages,
+        model,
+        capabilities: resolved.capabilities,
+        cost: resolved.cost,
+      }
       if (compaction.required(compactionInput) && !(yield* SessionPending.compaction(db, session.id))) {
         const compacted = yield* compaction.compact(compactionInput)
         if (compacted.status === "completed") return { _tag: "RestartAfterCompaction", step: currentStep } as const
@@ -125,6 +133,7 @@ const layer = Layer.effect(
         providerMetadataKey: model.route.providerMetadataKey ?? model.provider,
         snapshot: startSnapshot,
         assistantMessageID,
+        completeText: prepared.completeText,
       })
       const publication = Semaphore.makeUnsafe(1)
       // Durable publishes are serialized so tool fibers and step settlement never interleave
@@ -230,8 +239,17 @@ const layer = Layer.effect(
             recoverOverflow &&
             !publisher.hasRetryEvidence() &&
             isContextOverflowFailure(overflowFailure ?? streamFailure) &&
-            (yield* restore(recoverOverflow({ session, messages: loaded.messages, model, cost: resolved.cost })))
-              .status === "completed"
+            (yield* restore(
+              recoverOverflow({
+                session,
+                agent: agent.id,
+                modelRef: resolved.ref,
+                messages: loaded.messages,
+                model,
+                capabilities: resolved.capabilities,
+                cost: resolved.cost,
+              }),
+            )).status === "completed"
           )
             return { _tag: "RestartAfterOverflowCompaction", step: currentStep } as const
 

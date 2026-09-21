@@ -199,6 +199,8 @@ export function fromPromise(plugin: Plugin) {
           session: {
             hook: (name, callback) =>
               register(host.session.hook(name, (event) => Effect.promise(() => Promise.resolve(callback(event))))),
+            messages: (input) =>
+              Effect.runPromiseWith(context)(host.session.messages({ sessionID: Session.ID.make(input.sessionID) })),
             create: (input) =>
               run(
                 host.session.create(
@@ -259,6 +261,36 @@ export function fromPromise(plugin: Plugin) {
                 }),
               ),
             interrupt: (input) => run(host.session.interrupt({ sessionID: Session.ID.make(input.sessionID) })),
+            switchAgent: (input) =>
+              run(host.session.switchAgent({ sessionID: Session.ID.make(input.sessionID), agent: Agent.ID.make(input.agent) })),
+            switchModel: (input) =>
+              run(
+                host.session.switchModel({
+                  sessionID: Session.ID.make(input.sessionID),
+                  model: model(input.model),
+                }),
+              ),
+            instructions: {
+              entry: {
+                list: (input) =>
+                  run(host.session.instructions.entry.list({ sessionID: Session.ID.make(input.sessionID) })),
+                put: (input) =>
+                  run(
+                    host.session.instructions.entry.put({
+                      sessionID: Session.ID.make(input.sessionID),
+                      key: input.key,
+                      value: input.value,
+                    }),
+                  ),
+                remove: (input) =>
+                  run(
+                    host.session.instructions.entry.remove({
+                      sessionID: Session.ID.make(input.sessionID),
+                      key: input.key,
+                    }),
+                  ),
+              },
+            },
           },
         }
 

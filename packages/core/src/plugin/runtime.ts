@@ -4,6 +4,7 @@ import { Context, Effect, Layer } from "effect"
 import { AgentV2 } from "../agent"
 import { makeGlobalNode } from "@opencode-ai/util/effect/app-node"
 import { Job } from "../job"
+import { InstructionEntry } from "../session/instruction-entry"
 import { Location } from "../location"
 import { LocationServiceMap } from "../location-service-map"
 import { SessionV2 } from "../session"
@@ -11,8 +12,20 @@ import { SessionV2 } from "../session"
 export interface Interface {
   readonly session: Pick<
     SessionV2.Interface,
-    "get" | "create" | "messages" | "prompt" | "generate" | "command" | "resume" | "interrupt" | "synthetic"
-  >
+    "get" | "create" | "messages" | "prompt" | "generate" | "command" | "resume" | "interrupt" | "synthetic" | "switchAgent" | "switchModel"
+  > & {
+    readonly instructions: {
+      readonly list: (
+        sessionID: Parameters<SessionV2.Interface["get"]>[0],
+      ) => Effect.Effect<ReadonlyArray<InstructionEntry.Info>, unknown>
+      readonly put: (
+        input: Parameters<InstructionEntry.Interface["put"]>[0],
+      ) => Effect.Effect<void, unknown>
+      readonly remove: (
+        input: Parameters<InstructionEntry.Interface["remove"]>[0],
+      ) => Effect.Effect<void, unknown>
+    }
+  }
   readonly job: Pick<Job.Interface, "start" | "wait" | "block" | "background" | "cancel">
   readonly location: {
     readonly agent: {
@@ -55,6 +68,13 @@ export const layerWithCell = (cell: Cell) =>
         resume: (sessionID) => require(cell, (runtime) => runtime.session.resume(sessionID)),
         interrupt: (sessionID) => require(cell, (runtime) => runtime.session.interrupt(sessionID)),
         synthetic: (input) => require(cell, (runtime) => runtime.session.synthetic(input)),
+        switchAgent: (input) => require(cell, (runtime) => runtime.session.switchAgent(input)),
+        switchModel: (input) => require(cell, (runtime) => runtime.session.switchModel(input)),
+        instructions: {
+          list: (sessionID) => require(cell, (runtime) => runtime.session.instructions.list(sessionID)),
+          put: (input) => require(cell, (runtime) => runtime.session.instructions.put(input)),
+          remove: (input) => require(cell, (runtime) => runtime.session.instructions.remove(input)),
+        },
       },
       job: {
         start: (input) => require(cell, (runtime) => runtime.job.start(input)),
@@ -77,8 +97,20 @@ export const providerLayerWithCell = (cell: Cell) =>
       const sessions = yield* SessionV2.Service
       const jobs = yield* Job.Service
       const locations = yield* LocationServiceMap.Service
+      const instructions = (sessionID: Parameters<SessionV2.Interface["get"]>[0]) =>
+        Effect.gen(function* () {
+          const session = yield* sessions.get(sessionID)
+          return yield* Effect.provide(InstructionEntry.Service, locations.get(session.location))
+        })
       const runtime: Interface = {
-        session: sessions,
+        session: {
+          ...sessions,
+          instructions: {
+            list: (sessionID) => Effect.flatMap(instructions(sessionID), (service) => service.list(sessionID)),
+            put: (input) => Effect.flatMap(instructions(input.sessionID), (service) => service.put(input)),
+            remove: (input) => Effect.flatMap(instructions(input.sessionID), (service) => service.remove(input)),
+          },
+        },
         job: jobs,
         location: {
           agent: {

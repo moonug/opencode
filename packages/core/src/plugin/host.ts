@@ -429,11 +429,21 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: PluginV2.Int
             input?.location ?? Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
         }),
       get: (input) => runtime.session.get(input.sessionID),
+      messages: (input) => runtime.session.messages(input),
       prompt: runtime.session.prompt,
       generate: (input) => runtime.session.generate(input).pipe(Effect.map((text) => ({ text }))),
       command: runtime.session.command,
       synthetic: runtime.session.synthetic,
       interrupt: (input) => runtime.session.interrupt(input.sessionID),
+      switchAgent: (input) => runtime.session.switchAgent(input),
+      switchModel: (input) => runtime.session.switchModel(input),
+      instructions: {
+        entry: {
+          list: (input) => runtime.session.instructions.list(input.sessionID),
+          put: (input) => runtime.session.instructions.put(input),
+          remove: (input) => runtime.session.instructions.remove(input),
+        },
+      },
     },
   } satisfies Plugin.Context
 })

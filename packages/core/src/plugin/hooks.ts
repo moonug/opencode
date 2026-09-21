@@ -13,7 +13,11 @@ export interface Domains {
   readonly tool: ToolHooks
 }
 
-type Callback<Event> = (event: Event) => Effect.Effect<void>
+type Callback<Event> = (event: Event) => Effect.Effect<void, never, never>
+type Registered = {
+  readonly token: symbol
+  readonly callback: (event: unknown) => Effect.Effect<void, never, never>
+}
 
 export interface Interface {
   readonly register: <Domain extends keyof Domains, Name extends keyof Domains[Domain]>(
@@ -25,7 +29,7 @@ export interface Interface {
     domain: Domain,
     name: Name,
     event: Domains[Domain][Name],
-  ) => Effect.Effect<Domains[Domain][Name]>
+  ) => Effect.Effect<Domains[Domain][Name], never, never>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/v2/PluginHooks") {}
@@ -33,18 +37,22 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/v2
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const callbacks = new Map<string, Function[]>()
+    const callbacks = new Map<string, Registered[]>()
     const key = (domain: keyof Domains, name: PropertyKey) => `${domain}.${String(name)}`
 
     const register: Interface["register"] = Effect.fn("PluginHooks.register")(function* (domain, name, callback) {
       const scope = yield* Scope.Scope
       const id = key(domain, name)
+      const registration = {
+        token: Symbol(),
+        callback: callback as (event: unknown) => Effect.Effect<void, never, never>,
+      }
+      callbacks.set(id, [...(callbacks.get(id) ?? []), registration])
       let active = true
-      callbacks.set(id, [...(callbacks.get(id) ?? []), callback])
       const dispose = Effect.sync(() => {
         if (!active) return
         active = false
-        const next = (callbacks.get(id) ?? []).filter((item) => item !== callback)
+        const next = (callbacks.get(id) ?? []).filter((item) => item.token !== registration.token)
         if (next.length === 0) callbacks.delete(id)
         else callbacks.set(id, next)
       })
@@ -53,10 +61,7 @@ const layer = Layer.effect(
     })
 
     const trigger: Interface["trigger"] = Effect.fn("PluginHooks.trigger")(function* (domain, name, event) {
-      for (const callback of callbacks.get(key(domain, name)) ?? []) {
-        const result: Effect.Effect<void> = Reflect.apply(callback, undefined, [event])
-        yield* result
-      }
+      for (const registration of callbacks.get(key(domain, name)) ?? []) yield* registration.callback(event)
       return event
     })
 

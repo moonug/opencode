@@ -1,15 +1,18 @@
 export * as SessionModelRequest from "./model-request"
 
-import { LLM, Message, SystemPart, type LLMRequest, type ToolContent } from "@opencode-ai/ai"
+import { HttpOptions, LLM, LLMRequest, Message, SystemPart, type ToolContent } from "@opencode-ai/ai"
+import type { SessionRequestKind } from "@opencode-ai/plugin/v2/effect/session"
 import { SessionError } from "@opencode-ai/schema/session-error"
 import { Context, Effect, Layer } from "effect"
 import { makeLocationNode } from "@opencode-ai/util/effect/app-node"
+import { AgentV2 } from "../agent"
 import { App } from "../app"
 import { ModelV2 } from "../model"
 import { PluginHooks } from "../plugin/hooks"
 import { ToolRegistry } from "../tool/registry"
 import { SessionContext } from "./context"
 import { SessionModelHeaders } from "./model-headers"
+import { SessionSchema } from "./schema"
 import { MAX_STEPS_PROMPT } from "./runner/max-steps"
 import PROMPT_DEFAULT from "./runner/prompt/base.txt"
 import { toLLMMessages } from "./runner/to-llm-message"
@@ -20,7 +23,22 @@ type ToolCallResolution =
 
 interface Prepared {
   readonly request: LLMRequest
+  readonly completeText: (text: string) => Effect.Effect<string, never, never>
   readonly resolveToolCall: (name: string) => ToolCallResolution
+}
+
+type ApplyInput = {
+  readonly sessionID: SessionSchema.ID
+  readonly agent: AgentV2.ID
+  readonly model: ModelV2.Ref
+  readonly capabilities: ModelV2.Capabilities
+  readonly kind: SessionRequestKind
+  readonly request: LLMRequest
+}
+
+export interface Applied {
+  readonly request: LLMRequest
+  readonly completeText: (text: string) => Effect.Effect<string, never, never>
 }
 
 interface PrepareInput {
@@ -75,6 +93,8 @@ export const unsupportedParts = (messages: LLMRequest["messages"], capabilities:
 export interface Interface {
   /** Builds one outbound model request and its matching tool-call capability. */
   readonly prepare: (input: PrepareInput) => Effect.Effect<Prepared>
+  /** Applies session request hooks to an already-built outbound model request. */
+  readonly apply: (input: ApplyInput) => Effect.Effect<Applied, never, never>
 }
 
 /** Location-scoped outbound model-request preparation. */
@@ -87,6 +107,38 @@ export const layer = Layer.effect(
     const registry = yield* ToolRegistry.Service
     const app = yield* App.Metadata
 
+    const apply = Effect.fn("SessionModelRequest.apply")(function* (input: ApplyInput) {
+      const event = yield* hooks.trigger("session", "model.request", {
+        sessionID: input.sessionID,
+        agent: input.agent,
+        model: input.model,
+        kind: input.kind,
+        system: [...input.request.system],
+        messages: [...input.request.messages],
+        headers: { ...input.request.http?.headers },
+      })
+      const request = LLMRequest.update(input.request, {
+        system: event.system,
+        messages: unsupportedParts(event.messages, input.capabilities),
+        http: new HttpOptions({
+          body: input.request.http?.body,
+          query: input.request.http?.query,
+          headers: event.headers,
+        }),
+      })
+      const completeText = (text: string) =>
+        hooks
+          .trigger("session", "text.complete", {
+            sessionID: input.sessionID,
+            agent: input.agent,
+            model: input.model,
+            kind: input.kind,
+            text,
+          })
+          .pipe(Effect.map((result) => result.text))
+      return { request, completeText }
+    })
+
     const prepare = Effect.fn("SessionModelRequest.prepare")(function* (input: PrepareInput) {
       const session = input.context.session
       const agent = input.context.agent
@@ -94,7 +146,10 @@ export const layer = Layer.effect(
       const model = resolved.model
       const providerMetadataKey = model.route.providerMetadataKey ?? model.provider
       const stepLimitReached = agent.info.steps !== undefined && input.step >= agent.info.steps
-      const executableTools = stepLimitReached ? undefined : yield* registry.materialize(agent.info.permissions)
+      const executableTools =
+        stepLimitReached || !resolved.capabilities.tools
+          ? undefined
+          : yield* registry.materialize(agent.info.permissions)
       const promptCacheKey = /^ses_[0-9a-f]{64}$/.test(session.id) ? session.id.slice(4) : session.id
       const system = [agent.info.system ? agent.info.system : PROMPT_DEFAULT, input.context.initial]
         .filter((part) => part.length > 0)
@@ -111,7 +166,10 @@ export const layer = Layer.effect(
         system,
         messages,
         tools: Object.fromEntries(
-          toolDefinitions.map((tool) => [tool.name, { description: tool.description, input: { ...tool.inputSchema } }]),
+          toolDefinitions.map((tool) => [
+            tool.name,
+            { description: tool.description, input: structuredClone(tool.inputSchema) },
+          ]),
         ),
       })
       const hookedTools = Object.entries(contextEvent.tools).flatMap(([name, tool]) => {
@@ -127,9 +185,17 @@ export const layer = Layer.effect(
         },
         providerOptions: { openai: { promptCacheKey } },
         system: contextEvent.system,
-        messages: unsupportedParts(contextEvent.messages, resolved.capabilities),
+        messages: contextEvent.messages,
         tools: hookedTools,
         toolChoice: stepLimitReached ? "none" : undefined,
+      })
+      const applied = yield* apply({
+        sessionID: session.id,
+        agent: agent.id,
+        model: resolved.ref,
+        capabilities: resolved.capabilities,
+        kind: "primary",
+        request,
       })
       const resolveToolCall = (name: string): ToolCallResolution => {
         if (!executableTools)
@@ -145,12 +211,12 @@ export const layer = Layer.effect(
         return { type: "settle", settle: executableTools.settle }
       }
       return {
-        request,
+        ...applied,
         resolveToolCall,
       }
     })
 
-    return Service.of({ prepare })
+    return Service.of({ prepare, apply })
   }),
 )
 
