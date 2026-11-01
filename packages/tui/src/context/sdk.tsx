@@ -3,6 +3,7 @@ import type { GlobalEvent } from "@opencode-ai/sdk/v2"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { createSimpleContext } from "./helper"
 import { batch, onCleanup, onMount } from "solid-js"
+import type { TuiDiagnostics } from "../diagnostics"
 
 export type EventSource = {
   subscribe: (handler: (event: GlobalEvent) => void) => Promise<() => void>
@@ -16,9 +17,11 @@ export const { use: useSDK, provider: SDKProvider } = createSimpleContext({
     fetch?: typeof fetch
     headers?: RequestInit["headers"]
     events?: EventSource
+    diagnostics?: TuiDiagnostics
   }) => {
     const abort = new AbortController()
     let sse: AbortController | undefined
+    let unsubscribe: (() => void) | undefined
 
     function createSDK() {
       return createOpencodeClient({
@@ -63,9 +66,12 @@ export const { use: useSDK, provider: SDKProvider } = createSimpleContext({
           emitter.emit("event", event)
         }
       })
+      props.diagnostics?.mark("batch")
     }
 
     const handleEvent = (event: GlobalEvent) => {
+      if (abort.signal.aborted) return
+      props.diagnostics?.mark("event")
       queue.push(event)
       const elapsed = Date.now() - last
 
@@ -119,7 +125,8 @@ export const { use: useSDK, provider: SDKProvider } = createSimpleContext({
     onMount(async () => {
       if (props.events) {
         const unsub = await props.events.subscribe(handleEvent)
-        onCleanup(unsub)
+        if (abort.signal.aborted) return unsub()
+        unsubscribe = unsub
 
         if (Flag.OPENCODE_EXPERIMENTAL_WORKSPACES) {
           // Start syncing workspaces, it's important to do this after
@@ -134,7 +141,9 @@ export const { use: useSDK, provider: SDKProvider } = createSimpleContext({
     onCleanup(() => {
       abort.abort()
       sse?.abort()
+      unsubscribe?.()
       if (timer) clearTimeout(timer)
+      queue = []
       handlers.clear()
     })
 

@@ -1,0 +1,6 @@
+{
+  "enabled_providers": [],
+  "references": {
+    "fixture": { "path": "." }
+  }
+}

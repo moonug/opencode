@@ -28,10 +28,12 @@ import { useTuiStartup } from "./runtime"
 import { createSimpleContext } from "./helper"
 import { useExit } from "./exit"
 import { useArgs } from "./args"
-import { batch, onMount } from "solid-js"
+import { batch, onCleanup, onMount } from "solid-js"
+import type { TuiDiagnostics } from "../diagnostics"
 import path from "path"
 import { useKV } from "./kv"
 import { usePermission } from "./permission"
+import { useToast } from "../ui/toast"
 
 const emptyConsoleState: ConsoleState = {
   consoleManagedProviders: [],
@@ -63,10 +65,13 @@ export const {
   provider: SyncProvider,
 } = createSimpleContext({
   name: "Sync",
-  init: () => {
+  init: (props: { diagnostics?: TuiDiagnostics }) => {
+    const diagnostics = props.diagnostics?.sync()
+    onCleanup(() => diagnostics?.dispose())
     const startup = useTuiStartup()
     const kv = useKV()
     const permission = usePermission()
+    const toast = useToast()
     const [store, setStore] = createStore<{
       status: "loading" | "partial" | "complete"
       provider: Provider[]
@@ -146,6 +151,12 @@ export const {
     const event = useEvent()
     const project = useProject()
     const sdk = useSDK()
+    let permissionHydration: Set<string> | undefined
+    let disposed = false
+    onCleanup(() => {
+      disposed = true
+      permissionHydration = undefined
+    })
 
     const fullSyncedSessions = new Set<string>()
     const syncingSessions = new Map<string, Promise<void>>()
@@ -179,6 +190,7 @@ export const {
           void bootstrap()
           break
         case "permission.replied": {
+          permissionHydration?.add(event.properties.requestID)
           const requests = store.permission[event.properties.sessionID]
           if (!requests) break
           const match = search(requests, event.properties.requestID, (r) => r.id)
@@ -195,6 +207,7 @@ export const {
 
         case "permission.asked": {
           const request = event.properties
+          permissionHydration?.add(request.id)
           if (permission.mode === "auto") {
             void sdk.client.permission.reply({
               requestID: request.id,
@@ -237,6 +250,7 @@ export const {
               draft.splice(match.index, 1)
             }),
           )
+          diagnostics?.applied(event.properties.sessionID)
           break
         }
 
@@ -245,11 +259,13 @@ export const {
           const requests = store.question[request.sessionID]
           if (!requests) {
             setStore("question", request.sessionID, [request])
+            diagnostics?.applied(request.sessionID)
             break
           }
           const match = search(requests, request.id, (r) => r.id)
           if (match.found) {
             setStore("question", request.sessionID, match.index, reconcile(request))
+            diagnostics?.applied(request.sessionID)
             break
           }
           setStore(
@@ -259,6 +275,7 @@ export const {
               draft.splice(match.index, 0, request)
             }),
           )
+          diagnostics?.applied(request.sessionID)
           break
         }
 
@@ -323,11 +340,13 @@ export const {
           const messages = store.message[event.properties.info.sessionID]
           if (!messages) {
             setStore("message", event.properties.info.sessionID, [event.properties.info])
+            diagnostics?.applied(event.properties.info.sessionID)
             break
           }
           const result = search(messages, messageKey(event.properties.info), messageKey)
           if (result.found) {
             setStore("message", event.properties.info.sessionID, result.index, reconcile(event.properties.info))
+            diagnostics?.applied(event.properties.info.sessionID)
             break
           }
           setStore(
@@ -338,6 +357,7 @@ export const {
             }),
           )
           const updated = store.message[event.properties.info.sessionID]
+          diagnostics?.applied(event.properties.info.sessionID)
           if (updated.length > 100) {
             const oldest = updated[0]
             batch(() => {
@@ -378,11 +398,13 @@ export const {
           const parts = store.part[event.properties.part.messageID]
           if (!parts) {
             setStore("part", event.properties.part.messageID, [event.properties.part])
+            diagnostics?.applied(event.properties.part.sessionID)
             break
           }
           const result = search(parts, event.properties.part.id, (part) => part.id)
           if (result.found) {
             setStore("part", event.properties.part.messageID, result.index, reconcile(event.properties.part))
+            diagnostics?.applied(event.properties.part.sessionID)
             break
           }
           setStore(
@@ -392,6 +414,7 @@ export const {
               draft.splice(result.index, 0, event.properties.part)
             }),
           )
+          diagnostics?.applied(event.properties.part.sessionID)
           break
         }
 
@@ -411,6 +434,7 @@ export const {
               ;(part[field] as string) = (existing ?? "") + event.properties.delta
             }),
           )
+          diagnostics?.applied(event.properties.sessionID)
           break
         }
 
@@ -449,10 +473,42 @@ export const {
     const args = useArgs()
 
     async function bootstrap(input: { fatal?: boolean } = {}) {
+      if (disposed) return
       const fatal = input.fatal ?? true
       const workspace = project.workspace.current()
       const projectPromise = project.sync()
       const sessionListPromise = projectPromise.then(() => listSessions())
+      const touched = new Set<string>()
+      permissionHydration = touched
+      const permissionsPromise = sdk.client.permission
+        .list({ workspace }, { throwOnError: true })
+        .then((response) => {
+          if (permissionHydration !== touched) return
+          setStore(
+            produce((draft) => {
+              for (const request of response.data ?? []) {
+                // Events delivered during hydration take precedence over the snapshot.
+                if (touched.has(request.id)) continue
+                const requests = (draft.permission[request.sessionID] ??= [])
+                const match = search(requests, request.id, (item) => item.id)
+                if (match.found) requests[match.index] = request
+                if (!match.found) requests.splice(match.index, 0, request)
+              }
+            }),
+          )
+        })
+        .catch(() => {
+          if (permissionHydration !== touched) return
+          toast.show({
+            title: "Pending permissions could not be restored",
+            message: "Live requests are still available. Reconnect to retry loading earlier requests.",
+            variant: "error",
+            duration: 10000,
+          })
+        })
+        .finally(() => {
+          if (permissionHydration === touched) permissionHydration = undefined
+        })
 
       // blocking - include session.list when continuing a session
       const providersPromise = sdk.client.config.providers({ workspace }, { throwOnError: true })
@@ -518,6 +574,7 @@ export const {
           if (store.status !== "complete") setStore("status", "partial")
           // non-blocking
           void Promise.all([
+            permissionsPromise,
             ...(args.continue ? [] : [sessionListPromise.then((sessions) => setStore("session", reconcile(sessions)))]),
             consoleStatePromise.then((consoleState) => setStore("console_state", reconcile(consoleState))),
             sdk.client.command.list({ workspace }).then((x) => setStore("command", reconcile(x.data ?? []))),
@@ -556,6 +613,7 @@ export const {
     })
 
     const result = {
+      diagnostics,
       data: store,
       set: setStore,
       get status() {

@@ -37,6 +37,49 @@ const it = testEffect(
 )
 
 describe("LocationServiceMap", () => {
+  it.live("materializes project references before loading agent permissions", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const project = path.join(tmp.path, "project")
+          const references = path.join(tmp.path, "references")
+          yield* Effect.promise(() => fs.mkdir(project, { recursive: true }))
+          yield* Effect.promise(() => fs.mkdir(references, { recursive: true }))
+          yield* Effect.promise(() =>
+            fs.writeFile(
+              path.join(project, "opencode.json"),
+              JSON.stringify({ references: { docs: "../references" } }),
+            ),
+          )
+
+          const location = Location.Ref.make({ directory: AbsolutePath.make(project) })
+          const result = yield* Effect.gen(function* () {
+            const plugins = yield* PluginV2.Service
+            yield* plugins.wait(PluginV2.ID.make("agent"))
+            const reference = yield* Reference.Service
+            const agent = yield* AgentV2.Service
+            // Plugin.wait signals registration before the enclosing batch applies state transforms.
+            yield* agent.reload()
+            return {
+              references: yield* reference.list(),
+              build: yield* agent.get(AgentV2.defaultID),
+            }
+          }).pipe(Effect.scoped, Effect.provide(LocationServiceMap.Service.get(location)))
+
+          expect(result.references.map((item) => item.path)).toContain(AbsolutePath.make(references))
+          expect(result.build?.permissions).toContainEqual({
+            action: "external_directory",
+            resource: path.join(references, "*"),
+            effect: "allow",
+          })
+        }),
+      ),
+    ),
+  )
+
   it.live("reuses cached services for constructed and decoded location refs", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),

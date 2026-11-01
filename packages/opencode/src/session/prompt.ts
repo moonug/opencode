@@ -664,7 +664,14 @@ const layer = Layer.effect(
               .getModel(model.providerID, model.modelID)
               .pipe(Effect.catchIf(Provider.ModelNotFoundError.isInstance, () => Effect.succeed(undefined)))
           : undefined
-      const variant = input.variant ?? (ag.variant && full?.variants?.[ag.variant] ? ag.variant : undefined)
+      const currentVariant =
+        "variant" in model && typeof model.variant === "string" && model.variant !== "default"
+          ? model.variant
+          : undefined
+      const variant =
+        input.variant ??
+        (ag.variant && full?.variants?.[ag.variant] ? ag.variant : undefined) ??
+        currentVariant
 
       const info: SessionV1.User = {
         id: input.messageID ?? MessageID.ascending(),

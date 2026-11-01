@@ -59,14 +59,18 @@ export function createEventSource() {
   }
 }
 
-export type FetchHandler = (url: URL) => Response | Promise<Response> | undefined
+export type FetchHandler = (
+  url: URL,
+  input: RequestInfo | URL,
+  init?: RequestInit,
+) => Response | Promise<Response | undefined> | undefined
 
 export function createFetch(override?: FetchHandler, events?: ReturnType<typeof createEventSource>) {
   const session = [] as URL[]
-  const fetch = (async (input: RequestInfo | URL) => {
+  const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
     if (url.pathname === "/session") session.push(url)
-    const overridden = await override?.(url)
+    const overridden = await override?.(url, input, init)
     if (overridden) return overridden
     if (url.pathname === "/api/event" && events) return events.response()
 
@@ -78,6 +82,7 @@ export function createFetch(override?: FetchHandler, events?: ReturnType<typeof 
         "/experimental/workspace/status",
         "/formatter",
         "/lsp",
+        "/permission",
       ].includes(url.pathname)
     )
       return json([])

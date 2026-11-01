@@ -240,6 +240,21 @@ export function Session() {
   const visible = createMemo(() => !session()?.parentID && permissions().length === 0 && questions().length === 0)
   const disabled = createMemo(() => permissions().length > 0 || questions().length > 0)
 
+  if (sync.diagnostics) {
+    const diagnostics = sync.diagnostics
+    onCleanup(diagnostics.select(route.sessionID))
+    createEffect(() => {
+      const message = messages().at(-1)
+      // Observe projected fields without retaining or logging their contents.
+      if (message)
+        (sync.data.part[message.id] ?? []).forEach((part) => {
+          if (part.type === "text" || part.type === "reasoning") void part.text
+          if (part.type === "tool") void part.state.status
+        })
+      diagnostics.observed(route.sessionID, questions().length > 0, permissions().length > 0)
+    })
+  }
+
   const pending = createMemo(() => {
     const completed = messages().findLastIndex((message) => message.role === "assistant" && message.time.completed)
     const pending = messages().findLastIndex(

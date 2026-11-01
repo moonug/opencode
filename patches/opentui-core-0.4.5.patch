@@ -1,0 +1,79 @@
+diff --git a/chunk-bun-tkm837n2.js b/chunk-bun-tkm837n2.js
+--- a/chunk-bun-tkm837n2.js
++++ b/chunk-bun-tkm837n2.js
+@@ -6979,6 +6979,7 @@
+   minTargetFrameTime = 1000 / this._maxFps;
+   immediateRerenderRequested = false;
+   updateScheduled = false;
++  activeFrameActivations = 0;
+   liveRequestCounter = 0;
+   _controlState = "idle" /* IDLE */;
+   frameCallbacks = [];
+@@ -7548,10 +7549,12 @@
+       this.resolveIdleIfNeeded();
+       return;
+     }
++    this.activeFrameActivations++;
++    this.updateScheduled = false;
+     try {
+       await this.loop();
+     } finally {
+-      this.updateScheduled = false;
++      this.activeFrameActivations--;
+       this.resolveIdleIfNeeded();
+     }
+   }
+@@ -7572,7 +7575,7 @@
+   isIdleNow() {
+     if (this._isDestroyed)
+       return true;
+-    return !this._isRunning && !this.rendering && !this.renderTimeout && !this.updateScheduled && !this.feedIdleRenderScheduled && !this.immediateRerenderRequested;
++    return this.activeFrameActivations === 0 && !this._isRunning && !this.rendering && !this.renderTimeout && !this.updateScheduled && !this.feedIdleRenderScheduled && !this.immediateRerenderRequested;
+   }
+   resolveIdleIfNeeded() {
+     if (!this.isIdleNow())
+diff --git a/chunk-node-51kpf0mz.js b/chunk-node-51kpf0mz.js
+--- a/chunk-node-51kpf0mz.js
++++ b/chunk-node-51kpf0mz.js
+@@ -6978,6 +6978,7 @@
+   minTargetFrameTime = 1000 / this._maxFps;
+   immediateRerenderRequested = false;
+   updateScheduled = false;
++  activeFrameActivations = 0;
+   liveRequestCounter = 0;
+   _controlState = "idle" /* IDLE */;
+   frameCallbacks = [];
+@@ -7547,10 +7548,12 @@
+       this.resolveIdleIfNeeded();
+       return;
+     }
++    this.activeFrameActivations++;
++    this.updateScheduled = false;
+     try {
+       await this.loop();
+     } finally {
+-      this.updateScheduled = false;
++      this.activeFrameActivations--;
+       this.resolveIdleIfNeeded();
+     }
+   }
+@@ -7571,7 +7574,7 @@
+   isIdleNow() {
+     if (this._isDestroyed)
+       return true;
+-    return !this._isRunning && !this.rendering && !this.renderTimeout && !this.updateScheduled && !this.feedIdleRenderScheduled && !this.immediateRerenderRequested;
++    return this.activeFrameActivations === 0 && !this._isRunning && !this.rendering && !this.renderTimeout && !this.updateScheduled && !this.feedIdleRenderScheduled && !this.immediateRerenderRequested;
+   }
+   resolveIdleIfNeeded() {
+     if (!this.isIdleNow())
+diff --git a/renderer.d.ts b/renderer.d.ts
+--- a/renderer.d.ts
++++ b/renderer.d.ts
+@@ -245,6 +245,7 @@
+     private minTargetFrameTime;
+     private immediateRerenderRequested;
+     private updateScheduled;
++    private activeFrameActivations;
+     private liveRequestCounter;
+     private _controlState;
+     private frameCallbacks;

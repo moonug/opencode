@@ -87,6 +87,7 @@ import * as TuiAudio from "./audio"
 import { win32DisableProcessedInput, win32FlushInputBuffer } from "./terminal-win32"
 import { destroyRenderer } from "./util/renderer"
 import { cliErrorMessage, errorFormat } from "./util/error"
+import { startTuiDiagnostics, type TuiDiagnostics } from "./diagnostics"
 
 registerOpencodeSpinner()
 
@@ -213,7 +214,22 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
           }),
       )
       win32DisableProcessedInput()
+      const context = yield* Effect.context()
+      const runFork = Effect.runForkWith(context)
       const keymap = createDefaultOpenTuiKeymap(renderer)
+      const diagnostics = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          startTuiDiagnostics(renderer, {
+            log: global.log,
+            version: InstallationVersion,
+            keymap,
+            onError: () => {
+              runFork(Effect.logWarning("TUI diagnostic collection stopped"))
+            },
+          }),
+        ),
+        (diagnostics) => Effect.sync(() => diagnostics?.dispose()),
+      )
       yield* Effect.acquireRelease(
         Effect.sync(() => registerOpencodeKeymap(keymap, renderer, input.config)),
         (unregister) => Effect.sync(unregister),
@@ -303,10 +319,11 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                           fetch={input.fetch}
                                           headers={input.headers}
                                           events={input.events}
+                                          diagnostics={diagnostics}
                                         >
                                           <PermissionProvider>
                                             <ProjectProvider>
-                                              <SyncProvider>
+                                              <SyncProvider diagnostics={diagnostics}>
                                                 <DataProvider>
                                                   <ThemeProvider mode={mode}>
                                                     <LocalProvider>
@@ -320,6 +337,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                                                     <App
                                                                       onSnapshot={input.onSnapshot}
                                                                       pluginHost={input.pluginHost}
+                                                                      diagnostics={diagnostics}
                                                                     />
                                                                   </LocationProvider>
                                                                 </EditorContextProvider>
@@ -365,7 +383,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
   })
 })
 
-function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPluginHost }) {
+function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPluginHost; diagnostics?: TuiDiagnostics }) {
   const startup = useTuiStartup()
   const tuiConfig = useTuiConfig()
   const route = useRoute()
@@ -568,6 +586,7 @@ function App(props: { onSnapshot?: () => Promise<string[]>; pluginHost: TuiPlugi
         category: "System",
         hidden: true,
         run: () => {
+          props.diagnostics?.mark("palette")
           dialog.replace(() => <CommandPaletteDialog />)
         },
       },

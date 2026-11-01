@@ -22,6 +22,16 @@ const skipInstall = process.argv.includes("--skip-install")
 const sourcemapsFlag = process.argv.includes("--sourcemaps")
 const plugin = createSolidTransformPlugin()
 const skipEmbedWebUi = process.argv.includes("--skip-embed-web-ui")
+const outdirIndex = process.argv.indexOf("--outdir")
+const outdir = outdirIndex === -1 ? "dist" : process.argv[outdirIndex + 1]
+if (!outdir || outdir.startsWith("--")) throw new Error("--outdir requires a directory")
+if (
+  path.resolve(outdir) === dir ||
+  dir.startsWith(path.resolve(outdir) + path.sep) ||
+  path.resolve(outdir) === path.parse(dir).root
+) {
+  throw new Error("Build output cannot contain the package directory")
+}
 
 const createEmbeddedWebUIBundle = async () => {
   console.log(`Building Web UI to embed in the binary`)
@@ -134,7 +144,7 @@ const targets = singleFlag
     })
   : allTargets
 
-await $`rm -rf dist`
+await $`rm -rf ${outdir}`
 
 const binaries: Record<string, string> = {}
 if (!skipInstall) {
@@ -154,7 +164,7 @@ for (const item of targets) {
     .filter(Boolean)
     .join("-")
   console.log(`building ${name}`)
-  await $`mkdir -p dist/${name}/bin`
+  await $`mkdir -p ${path.join(outdir, name, "bin")}`
 
   const workerPath = "./src/cli/tui/worker.ts"
   const treeSitterWorkerPath = "opentui-tree-sitter-worker.js"
@@ -175,7 +185,7 @@ for (const item of targets) {
       autoloadTsconfig: true,
       autoloadPackageJson: true,
       target: name.replace(pkg.name, "bun") as any,
-      outfile: `dist/${name}/bin/opencode`,
+      outfile: path.join(outdir, name, "bin/opencode"),
       execArgv: [`--user-agent=opencode/${Script.version}`, "--use-system-ca", "--"],
       windows: {},
     },
@@ -203,7 +213,7 @@ for (const item of targets) {
 
   // Smoke test: only run if binary is for current platform
   if (item.os === process.platform && item.arch === process.arch && !item.abi) {
-    const binaryPath = `dist/${name}/bin/opencode`
+    const binaryPath = path.resolve(outdir, name, "bin/opencode")
     console.log(`Running smoke test: ${binaryPath} --version`)
     try {
       const versionOutput = await $`${binaryPath} --version`.text()
@@ -214,8 +224,8 @@ for (const item of targets) {
     }
   }
 
-  await $`rm -rf ./dist/${name}/bin/tui`
-  await Bun.file(`dist/${name}/package.json`).write(
+  await $`rm -rf ${path.join(outdir, name, "bin/tui")}`
+  await Bun.file(path.join(outdir, name, "package.json")).write(
     JSON.stringify(
       {
         name,
@@ -235,12 +245,13 @@ for (const item of targets) {
 if (Script.release) {
   for (const key of Object.keys(binaries)) {
     if (key.includes("linux")) {
-      await $`tar -czf ../../${key}.tar.gz *`.cwd(`dist/${key}/bin`)
+      await $`tar -czf ../../${key}.tar.gz *`.cwd(path.join(outdir, key, "bin"))
     } else {
-      await $`zip -r ../../${key}.zip *`.cwd(`dist/${key}/bin`)
+      await $`zip -r ../../${key}.zip *`.cwd(path.join(outdir, key, "bin"))
     }
   }
-  await $`gh release upload v${Script.version} ./dist/*.zip ./dist/*.tar.gz --clobber --repo ${process.env.GH_REPO}`
+  const archives = await Array.fromAsync(new Bun.Glob("*.{zip,tar.gz}").scan({ cwd: outdir, absolute: true }))
+  await $`gh release upload v${Script.version} ${archives} --clobber --repo ${process.env.GH_REPO}`
 }
 
 export { binaries }

@@ -1,0 +1,29 @@
+{
+  "model": "fixture/synthetic",
+  "small_model": "fixture/synthetic",
+  "enabled_providers": ["fixture"],
+  "provider": {
+    "fixture": {
+      "name": "Isolated Startup Fixture",
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "http://127.0.0.1:1/v1",
+        "apiKey": "not-a-real-key"
+      },
+      "models": {
+        "synthetic": {
+          "name": "Synthetic Model",
+          "reasoning": true,
+          "tool_call": true,
+          "limit": { "context": 128000, "output": 8192 },
+          "cost": { "input": 0, "output": 0 },
+          "modalities": { "input": ["text", "image"], "output": ["text"] },
+          "variants": {
+            "fast": { "reasoningEffort": "low" },
+            "thorough": { "reasoningEffort": "high" }
+          }
+        }
+      }
+    }
+  }
+}

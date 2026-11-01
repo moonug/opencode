@@ -25,6 +25,9 @@ const encoder = new TextEncoder()
 
 const projectTestNode = LayerNode.group([Project.node, Database.node, CrossSpawnSpawner.node])
 const it = testEffect(AppNodeBuilder.build(projectTestNode))
+const migratedWorkspaceIt = testEffect(
+  AppNodeBuilder.build(projectTestNode, [[Database.node, Database.layerFromPath(":memory:")]]),
+)
 
 function remoteProjectID(remote: string) {
   return ProjectV2.ID.make(Hash.fast(`git-remote:${remote}`))
@@ -234,6 +237,71 @@ describe("Project.fromDirectory", () => {
       ).toBe(remoteID)
     }),
   )
+
+  for (const populated of [false, true]) {
+    migratedWorkspaceIt.live(
+      `migrates project identity with a provider workspace table (${populated ? "populated" : "empty"})`,
+      () =>
+        Effect.gen(function* () {
+          const database = yield* Database.Service
+          const projects = yield* Project.Service
+          const tmp = yield* tmpdirScoped({ git: true })
+          const original = yield* projects.fromDirectory(tmp)
+          const sessionID = SessionID.descending()
+          yield* database.db
+            .insert(SessionTable)
+            .values({
+              id: sessionID,
+              project_id: original.project.id,
+              slug: "migration-test",
+              directory: tmp,
+              title: "migration-test",
+              version: "0.0.0-test",
+              time_created: 1,
+              time_updated: 2,
+            })
+            .run()
+            .pipe(Effect.orDie)
+          yield* database.db.run("DROP TABLE workspace").pipe(Effect.orDie)
+          yield* database.db
+            .run(
+              "CREATE TABLE workspace (id TEXT PRIMARY KEY, provider TEXT NOT NULL, binding TEXT, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL)",
+            )
+            .pipe(Effect.orDie)
+          if (populated) {
+            yield* database.db
+              .run("INSERT INTO workspace VALUES ('provider_workspace', 'test', NULL, 1, 2)")
+              .pipe(Effect.orDie)
+          }
+          yield* Effect.promise(() => $`git remote add origin https://github.com/acme/app.git`.cwd(tmp).quiet())
+
+          const result = yield* projects.fromDirectory(tmp)
+
+          expect(result.project.id).toBe(remoteProjectID("github.com/acme/app"))
+          expect(
+            yield* database.db
+              .select()
+              .from(ProjectTable)
+              .where(eq(ProjectTable.id, original.project.id))
+              .get()
+              .pipe(Effect.orDie),
+          ).toBeUndefined()
+          expect(
+            yield* database.db
+              .select()
+              .from(SessionTable)
+              .where(eq(SessionTable.id, sessionID))
+              .get()
+              .pipe(Effect.orDie),
+          ).toMatchObject({ project_id: result.project.id, time_updated: 2 })
+          expect(yield* database.db.all("SELECT * FROM workspace").pipe(Effect.orDie)).toEqual(
+            populated
+              ? [{ id: "provider_workspace", provider: "test", binding: null, created_at: 1, last_used_at: 2 }]
+              : [],
+          )
+        }),
+    )
+  }
 })
 
 describe("Project.fromDirectory git failure paths", () => {

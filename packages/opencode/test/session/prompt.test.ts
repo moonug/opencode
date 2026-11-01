@@ -2381,6 +2381,51 @@ noLLMServer.instance(
   },
 )
 
+noLLMServer.instance(
+  "preserves the current model variant for implicit prompts",
+  () =>
+    Effect.gen(function* () {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({})
+
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        model: { providerID: ProviderV2.ID.make("test"), modelID: ModelV2.ID.make("test-model") },
+        variant: "xhigh",
+        noReply: true,
+        parts: [{ type: "text", text: "select variant" }],
+      })
+
+      const next = yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "keep variant" }],
+      })
+      if (next.info.role !== "user") throw new Error("expected user message")
+      expect(next.info.model.variant).toBe("xhigh")
+    }),
+  {
+    config: {
+      ...cfg,
+      provider: {
+        ...cfg.provider,
+        test: {
+          ...cfg.provider.test,
+          models: {
+            "test-model": {
+              ...cfg.provider.test.models["test-model"],
+              variants: { xhigh: {} },
+            },
+          },
+        },
+      },
+    },
+  },
+)
+
 // Agent / command resolution errors
 
 noLLMServer.instance(
