@@ -716,7 +716,7 @@ const layer = Layer.effect(
               const event = yield* beforeExecute(
                 input.call.name,
                 initial,
-                input.call.input,
+                structuredClone(input.call.input),
                 initialCodemode ? { ...context, codemode: true } : context,
               )
               const requested = input.definitions?.get(event.tool)
