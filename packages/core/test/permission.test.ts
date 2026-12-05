@@ -99,6 +99,22 @@ function waitForRequest(input: Partial<Permission.AssertInput> = {}) {
   })
 }
 
+describe("Permission.evaluate", () => {
+  test("preserves last-rule precedence across repeated evaluations and changing rules", () => {
+    const rules: Permission.Ruleset = [
+      { action: "*", resource: "*", effect: "deny" },
+      { action: "s*", resource: "fixture-*", effect: "allow" },
+    ]
+    for (const effect of ["deny", "allow", "ask", "deny"] as const) {
+      const override: Permission.Ruleset = [{ action: "skill", resource: "fixture-1", effect }]
+      expect(Permission.evaluate("skill", "fixture-1", rules, override).effect).toBe(effect)
+      expect(Permission.evaluate("skill", "fixture-2", rules, override).effect).toBe("allow")
+      expect(Permission.evaluate("read", "fixture-1", rules, override).effect).toBe("deny")
+      expect(Permission.evaluate("skill", "fixture-1", override, rules).effect).toBe("allow")
+    }
+  })
+})
+
 describe("Permission", () => {
   it.effect("returns the evaluated effect and only queues prompts", () =>
     Effect.gen(function* () {
