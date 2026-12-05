@@ -1,7 +1,7 @@
 export * as Session from "./session.js"
 
 import { DateTime, Effect, Fiber, Scope } from "effect"
-import type { Agent } from "@opencode/schema/agent"
+import { Agent } from "../agent.js"
 import type { Model } from "@opencode/schema/model"
 import type { Permission } from "@opencode/schema/permission"
 import { Event } from "@opencode/schema/event"
@@ -11,7 +11,14 @@ import { Database } from "../database/database.js"
 import { Instance } from "../instance/service.js"
 import { ShellResult } from "../shell/result.js"
 import type { Skill } from "../skill.js"
-import { BusyError, CompactionConflictError, InboxConflictError, NotFoundError, PromptConflictError } from "./error.js"
+import {
+  AgentNotFoundError,
+  BusyError,
+  CompactionConflictError,
+  InboxConflictError,
+  NotFoundError,
+  PromptConflictError,
+} from "./error.js"
 import { SessionEvent } from "./event.js"
 import { SessionExecution } from "./execution.js"
 import { SessionInbox } from "./inbox.js"
@@ -113,6 +120,34 @@ export const make = Effect.fn("Session.make")(function* () {
     )
       return
     yield* bus.publish(SessionEvent.ModelSelected, { sessionID, model: input.model, previous: session.model })
+  })
+  const selectAgentModel = Effect.fn("Session.selectAgentModel")(function* (
+    sessionID: SessionSchema.ID,
+    input: { agentID: Agent.ID; model: Model.Ref | null; pinned?: boolean },
+  ) {
+    const session = yield* get(sessionID)
+    const selectedAgent = yield* Effect.gen(function* () {
+      const agents = yield* Agent.Service
+      return yield* agents.get(input.agentID)
+    }).pipe(instances.provide(session))
+    if (!selectedAgent) return yield* new AgentNotFoundError({ sessionID, agent: input.agentID })
+
+    const current = session.experimental?.agentModels?.[input.agentID]
+    const pinned = input.model !== null && input.pinned === true
+    if (input.model === null ? current === undefined :
+      current &&
+      current.model.providerID === input.model.providerID &&
+      current.model.id === input.model.id &&
+      (current.model.variant ?? "default") === (input.model.variant ?? "default") &&
+      (current.pinned === true) === pinned)
+      return
+
+    yield* bus.publish(SessionEvent.AgentModelSelected, {
+      sessionID,
+      agent: input.agentID,
+      model: input.model,
+      pinned: pinned ? true : undefined,
+    })
   })
   const mutatePending = (
     sessionID: SessionSchema.ID,
@@ -329,6 +364,7 @@ export const make = Effect.fn("Session.make")(function* () {
     setPermissions,
     switchAgent,
     switchModel,
+    selectAgentModel,
     inbox,
     prompt,
     synthetic,
@@ -355,6 +391,7 @@ export const make = Effect.fn("Session.make")(function* () {
     const setPermissions = operations.setPermissions.bind(undefined, sessionID)
     const switchAgent = operations.switchAgent.bind(undefined, sessionID)
     const switchModel = operations.switchModel.bind(undefined, sessionID)
+    const selectAgentModel = operations.selectAgentModel.bind(undefined, sessionID)
     const inbox = operations.inbox.bind(undefined, sessionID)
     const prompt = operations.prompt.bind(undefined, sessionID)
     const synthetic = operations.synthetic.bind(undefined, sessionID)
@@ -384,6 +421,7 @@ export const make = Effect.fn("Session.make")(function* () {
       setPermissions,
       switchAgent,
       switchModel,
+      selectAgentModel,
       inbox,
       prompt,
       synthetic,

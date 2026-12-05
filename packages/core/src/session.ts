@@ -31,6 +31,7 @@ import { SessionStore } from "./session/store.js"
 import { SessionExecution } from "./session/execution.js"
 import {
   AttachmentError,
+  AgentNotFoundError,
   BusyError,
   CompactionConflictError,
   ForkEmptyError,
@@ -91,6 +92,7 @@ type CreateBaseInput = {
   title?: string
   agent?: Agent.ID
   model?: Model.Ref
+  experimental?: SessionSchema.Experimental
   metadata?: SessionSchema.Metadata
   permissions?: Permission.Ruleset
 }
@@ -197,6 +199,12 @@ export interface Interface {
   }) => Stream.Stream<SessionEvent.DurableEvent | EventLog.Synced, NotFoundError>
   readonly switchAgent: (input: { sessionID: SessionSchema.ID; agent: Agent.ID }) => Effect.Effect<void, NotFoundError>
   readonly switchModel: (input: { sessionID: SessionSchema.ID; model: Model.Ref }) => Effect.Effect<void, NotFoundError>
+  readonly selectAgentModel: (input: {
+    sessionID: SessionSchema.ID
+    agentID: Agent.ID
+    model: Model.Ref | null
+    pinned?: boolean
+  }) => Effect.Effect<void, NotFoundError | AgentNotFoundError | FileSystem.DirectoryNotFoundError>
   readonly rename: (input: { sessionID: SessionSchema.ID; title: string }) => Effect.Effect<void, NotFoundError>
   readonly archive: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
   readonly unarchive: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
@@ -314,6 +322,7 @@ const layer = Layer.effect(
               agent: input.agent,
               // Children inherit metadata and permissions the way they inherit
               // location, so host policies that read them treat the family uniformly.
+              experimental: input.experimental ?? parent?.experimental,
               metadata: input.metadata ?? parent?.metadata,
               permissions: input.permissions ?? parent?.permissions,
               model: input.model,
@@ -514,6 +523,7 @@ const layer = Layer.effect(
       skill: (input) => sessions.forSession(input.sessionID).skill(input),
       switchAgent: (input) => sessions.forSession(input.sessionID).switchAgent(input),
       switchModel: (input) => sessions.forSession(input.sessionID).switchModel(input),
+      selectAgentModel: (input) => sessions.forSession(input.sessionID).selectAgentModel(input),
       rename: (input) => sessions.forSession(input.sessionID).rename(input),
       archive: (sessionID) => sessions.forSession(sessionID).archive(),
       unarchive: (sessionID) => sessions.forSession(sessionID).unarchive(),

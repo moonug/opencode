@@ -45,6 +45,7 @@ export function fromRow(row: typeof SessionTable.$inferSelect): SessionSchema.In
       workspaceID: row.workspace_id ?? undefined,
     },
     subpath: row.path ? RelativePath.make(row.path) : undefined,
+    experimental: row.agent_models === null ? undefined : { agentModels: row.agent_models },
     metadata: row.metadata ?? undefined,
     permissions: row.permission ?? undefined,
     revert: row.revert ? decodeRevert(row.revert) : undefined,
