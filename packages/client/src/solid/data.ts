@@ -30,6 +30,7 @@ import type {
   SessionMessageAssistantText,
   SessionMessageAssistantTool,
   SessionInfo,
+  SessionCreateInput,
   SessionListInput,
   SessionInboxInfo,
   SessionInboxCompaction,
@@ -909,6 +910,26 @@ export function createData(config: CreateDataInput) {
         )
         return
       }
+      case "session.agent.model.selected": {
+        const current = store.session.info[event.data.sessionID]
+        if (current) {
+          const agentModels = { ...current.experimental?.agentModels }
+          if (event.data.model === null) delete agentModels[event.data.agent]
+          else
+            agentModels[event.data.agent] = {
+              model: event.data.model,
+              ...(event.data.pinned ? { pinned: true } : {}),
+            }
+          setStore("session", "info", event.data.sessionID, {
+            ...current,
+            experimental: {
+              ...current.experimental,
+              agentModels,
+            },
+          })
+        }
+        return
+      }
       case "session.renamed": {
         // Preserve the live title when it races the session's initial read.
         refresh(() => {
@@ -1782,11 +1803,12 @@ export function createData(config: CreateDataInput) {
       // callers gate session-dependent sends on the request (prompt() gates
       // itself on any in-flight create of its session automatically).
       create(input: {
-        id?: string
-        title?: string
-        agent?: string
-        model?: ModelRef
-        location?: LocationRef
+        id?: SessionCreateInput["id"]
+        title?: SessionCreateInput["title"]
+        agent?: SessionCreateInput["agent"]
+        model?: SessionCreateInput["model"]
+        experimental?: SessionCreateInput["experimental"]
+        location?: SessionCreateInput["location"]
         projectID?: string
       }) {
         const { projectID, ...payload } = input
@@ -1800,12 +1822,13 @@ export function createData(config: CreateDataInput) {
           result.session.remember({
             id,
             projectID: projectID ?? store.location[locationKey(location)]?.info?.project.id ?? "",
-            agent: payload.agent,
-            model: payload.model,
+            agent: payload.agent ?? undefined,
+            model: payload.model ?? undefined,
+            experimental: payload.experimental ?? undefined,
             cost: 0,
             tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
             time: { created: now, updated: now },
-            title: payload.title,
+            title: payload.title ?? undefined,
             location,
           })
           // A mounted optimistic session must not fetch its empty collections
@@ -2344,7 +2367,22 @@ export function createData(config: CreateDataInput) {
       },
       vcs: { info: vcs.list, sync: vcs.sync, invalidate: vcs.invalidate },
       usage: { limits: usageLimits.list, sync: usageLimits.sync, invalidate: usageLimits.invalidate },
-      agent: locationResource("agent", (location) => api().agent.list({ location })),
+      agent: locationResource("agent", async (location) => {
+        const response = await api().agent.list({ location })
+        // JSON repeats common permissions per agent; share strings without aliasing mutable rules.
+        const resources = new Map<string, string>()
+        response.data.forEach((agent) =>
+          agent.permissions.forEach((rule) => {
+            const resource = resources.get(rule.resource)
+            if (resource !== undefined) {
+              rule.resource = resource
+              return
+            }
+            resources.set(rule.resource, rule.resource)
+          }),
+        )
+        return response
+      }),
       command: locationResource("command", (location) => api().command.list({ location })),
       config: locationResource("config", async (location) => ({
         location: { directory: location.directory },

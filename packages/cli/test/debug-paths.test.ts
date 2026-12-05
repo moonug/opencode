@@ -2,58 +2,85 @@ import { describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { isolatedEnv } from "./fixture/environment"
 
 describe("debug paths command", () => {
   test("is included in troubleshooting help", async () => {
-    const [debug, paths] = await Promise.all([cli(["debug", "--help"]), cli(["debug", "paths", "--help"])])
-
-    expect(debug.exitCode).toBe(0)
-    expect(debug.stdout).toContain("paths")
-    expect(debug.stdout).toContain("Show global paths (data, config, cache, state)")
-    expect(paths.exitCode).toBe(0)
-    expect(paths.stdout).toContain("opencode debug paths [flags]")
-  })
-
-  test("prints resolved global paths without starting a server", async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-debug-paths-"))
-
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-debug-help-"))
     try {
-      const result = await cli(["debug", "paths"], {
-        XDG_DATA_HOME: path.join(root, "data"),
-        XDG_CONFIG_HOME: path.join(root, "config"),
-        XDG_CACHE_HOME: path.join(root, "cache"),
-        XDG_STATE_HOME: path.join(root, "state"),
-      })
-      const paths = Object.fromEntries(
-        result.stdout
-          .trim()
-          .split("\n")
-          .map((line) => line.trim().split(/\s+/, 2)),
-      )
+      const [debug, paths] = await Promise.all([
+        cli(["debug", "--help"], root),
+        cli(["debug", "paths", "--help"], root),
+      ])
 
-      expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
-      expect(paths).toMatchObject({
-        home: os.homedir(),
-        data: path.join(root, "data", "opencode"),
-        config: path.join(root, "config", "opencode"),
-        cache: path.join(root, "cache", "opencode"),
-        state: path.join(root, "state", "opencode"),
-        bin: path.join(root, "cache", "opencode", "bin"),
-        log: path.join(root, "data", "opencode", "log"),
-        repos: path.join(root, "data", "opencode", "repos"),
-      })
-      expect(paths.tmp).toBeTruthy()
-      expect(await Bun.file(path.join(root, "state", "opencode", "service-local.json")).exists()).toBe(false)
+      expect(debug.stderr).toBe("")
+      expect(debug.exitCode).toBe(0)
+      expect(debug.stdout).toContain("paths")
+      expect(debug.stdout).toContain("Show global paths (data, config, cache, state)")
+      expect(paths.stderr).toBe("")
+      expect(paths.exitCode).toBe(0)
+      expect(paths.stdout).toContain("opencode debug paths [flags]")
     } finally {
       await fs.rm(root, { recursive: true, force: true })
     }
   })
+
+  test.each([false, true])(
+    "prints global paths without starting a server, dedicated overrides: %s",
+    async (dedicated) => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-debug-paths-"))
+      const data = path.join(root, dedicated ? "v2-data" : "data/opencode")
+      const cache = path.join(root, dedicated ? "v2-cache" : "cache/opencode")
+      const state = path.join(root, dedicated ? "v2-state" : "state/opencode")
+      const config = path.join(root, dedicated ? "v2-config" : "config/opencode")
+
+      try {
+        const result = await cli(["debug", "paths"], root, {
+          XDG_DATA_HOME: path.join(root, "data"),
+          XDG_CONFIG_HOME: path.join(root, "config"),
+          XDG_CACHE_HOME: path.join(root, "cache"),
+          XDG_STATE_HOME: path.join(root, "state"),
+          OPENCODE_DATA_DIR: dedicated ? data : undefined,
+          OPENCODE_CACHE_DIR: dedicated ? cache : undefined,
+          OPENCODE_STATE_DIR: dedicated ? state : undefined,
+          OPENCODE_CONFIG_DIR: dedicated ? config : undefined,
+        })
+        const paths = Object.fromEntries(
+          result.stdout
+            .trim()
+            .split("\n")
+            .map((line) => line.trim().split(/\s+/, 2)),
+        )
+
+        expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
+        expect(paths).toMatchObject({
+          home: root,
+          data,
+          config,
+          cache,
+          state,
+          bin: path.join(cache, "bin"),
+          log: path.join(data, "log"),
+          repos: path.join(data, "repos"),
+        })
+        expect(paths.tmp).toBeTruthy()
+        expect(await Bun.file(path.join(state, "service-local.json")).exists()).toBe(false)
+        if (dedicated) {
+          for (const directory of ["data", "config", "cache", "state"]) {
+            await expect(fs.access(path.join(root, directory))).rejects.toMatchObject({ code: "ENOENT" })
+          }
+        }
+      } finally {
+        await fs.rm(root, { recursive: true, force: true })
+      }
+    },
+  )
 })
 
-async function cli(args: string[], env?: Record<string, string>) {
+async function cli(args: string[], root: string, env: Record<string, string | undefined> = {}) {
   const child = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "../src/index.ts"), ...args], {
     cwd: path.join(import.meta.dir, ".."),
-    env: { ...process.env, ...env },
+    env: isolatedEnv(root, { USERPROFILE: root, ...env }),
     stdout: "pipe",
     stderr: "pipe",
   })

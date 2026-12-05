@@ -556,6 +556,24 @@ describe("ConfigNormalize", () => {
     }
   })
 
+  test("preserves and validates automatic compaction thresholds", () => {
+    const compaction = { token_threshold: 350_000, context_threshold: 0.5 }
+    expect(normalized({ compaction }).diagnostics).toEqual([])
+    expect(decoded({ compaction }).compaction).toEqual(compaction)
+    expect(decoded({ compaction: { context_threshold: 1 } }).compaction?.context_threshold).toBe(1)
+    expect(Schema.encodeSync(Info)(decoded({ compaction: {} })).compaction).toEqual({})
+    for (const [key, values] of [
+      ["token_threshold", [0, -1, 1.5, Infinity, NaN, "350000", null]],
+      ["context_threshold", [0, -0.5, 1.1, Infinity, NaN, "0.5", null]],
+    ] as const) {
+      for (const value of values) {
+        const result = normalized({ compaction: { auto: true, [key]: value } })
+        expect(result.encoded.compaction).toEqual({ auto: true })
+        expect(result.diagnostics.map((item) => [item.kind, item.path])).toEqual([["invalid", ["compaction", key]]])
+      }
+    }
+  })
+
   test("distinguishes empty, mixed, and wholly malformed enabled provider lists", () => {
     expect(normalized({ enabled_providers: [] }).encoded.policies).toEqual([
       { action: "provider.use", resource: "*", effect: "deny" },

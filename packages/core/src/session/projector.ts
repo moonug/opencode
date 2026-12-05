@@ -174,6 +174,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
       title: forkTitle(parent.title ?? undefined),
       agent: parent.agent,
       model: parent.model,
+      agent_models: parent.agent_models,
       metadata: parent.metadata,
       permission: parent.permission,
       version: parent.version,
@@ -884,6 +885,7 @@ const layer = Layer.effectDiscard(
             title: event.data.title,
             agent: event.data.agent,
             model: event.data.model,
+            agent_models: event.data.experimental?.agentModels,
             metadata: event.data.metadata,
             permission: event.data.permissions,
             version: event.data.version,
@@ -980,6 +982,30 @@ const layer = Layer.effectDiscard(
       Effect.gen(function* () {
         yield* run(db, event)
         yield* setSession(db, event.data.sessionID, { model: event.data.model, time_updated: event.created })
+      }),
+    )
+    yield* bus.project(SessionEvent.AgentModelSelected, (event) =>
+      Effect.gen(function* () {
+        const row = yield* db
+          .select({ agentModels: SessionTable.agent_models })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, event.data.sessionID))
+          .get()
+          .pipe(Effect.orDie)
+        if (!row) return yield* Effect.die(new Error(`Session not found during agent model projection: ${event.data.sessionID}`))
+        const agentModels = { ...(row.agentModels ?? {}) }
+        if (event.data.model === null) delete agentModels[event.data.agent]
+        else
+          agentModels[event.data.agent] = {
+            model: event.data.model,
+            ...(event.data.pinned ? { pinned: true } : {}),
+          }
+        yield* db
+          .update(SessionTable)
+          .set({ agent_models: agentModels, time_updated: event.created })
+          .where(eq(SessionTable.id, event.data.sessionID))
+          .run()
+          .pipe(Effect.orDie)
       }),
     )
     yield* bus.project(SessionEvent.Renamed, (event) =>

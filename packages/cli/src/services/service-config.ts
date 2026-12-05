@@ -131,12 +131,12 @@ const paths = Effect.gen(function* () {
   }
 })
 
-// Clients find the service at its registration under XDG_STATE_HOME. A saved value would move the
+// Clients find the service under OPENCODE_STATE_DIR or XDG_STATE_HOME. A saved value would move the
 // registration away from them, and children of the service (tool shells, a relaunched Desktop) would
 // look for it in the wrong place, so the service keeps the state directory it was launched with.
 export function processEnv(env: Info["env"]) {
   if (env === undefined) return undefined
-  const { XDG_STATE_HOME: _state, ...rest } = env
+  const { XDG_STATE_HOME: _state, OPENCODE_STATE_DIR: _directory, ...rest } = env
   return rest
 }
 

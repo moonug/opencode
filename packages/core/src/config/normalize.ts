@@ -416,6 +416,16 @@ function normalizeCompaction(
     : undefined
   const buffer = prefer(legacyBuffer, nativeBuffer, ["compaction", "buffer"], diagnostics)
   if (buffer !== undefined) result.buffer = buffer
+  for (const key of ["token_threshold", "context_threshold"] as const) {
+    if (!own(input.compaction, key)) continue
+    const value = decodeEncoded(
+      ConfigCompaction.Info.fields[key],
+      input.compaction[key],
+      ["compaction", key],
+      diagnostics,
+    )
+    if (value !== undefined) result[key] = value
+  }
   if (Object.keys(result).length || !Object.keys(input.compaction).length) encoded.compaction = result
 }
 

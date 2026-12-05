@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { OPENCODE_VERSION } from "../src/version"
 import { redactConfig } from "../src/commands/handlers/debug/redact"
+import { isolatedEnv } from "./fixture/environment"
 
 describe("debug config command", () => {
   test("is included in troubleshooting help", async () => {
@@ -117,9 +118,11 @@ test("redacts URL credentials and credential environment variables without mutat
 })
 
 async function cli(args: string[], cwd = path.join(import.meta.dir, ".."), env?: Record<string, string>) {
+  // The command may start its own server, so it must not see the ambient profile or database.
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-debug-config-home-"))
   const child = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "../src/index.ts"), ...args], {
     cwd,
-    env: { ...process.env, ...env },
+    env: { ...isolatedEnv(home), ...env },
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -128,5 +131,6 @@ async function cli(args: string[], cwd = path.join(import.meta.dir, ".."), env?:
     new Response(child.stderr).text(),
     child.exited,
   ])
+  await fs.rm(home, { recursive: true, force: true })
   return { stdout, stderr, exitCode }
 }

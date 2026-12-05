@@ -13,6 +13,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
 import { GoalPlugin } from "@opencode/core/plugin/goal"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
@@ -57,6 +58,33 @@ const it = testEffect(
 const model = Model.Ref.make({ id: Model.ID.make("goal"), providerID: Provider.ID.make("test") })
 
 describe("goal plugin", () => {
+  it.live("restores a synthetic reviewer JSON verdict through text.complete before goal parsing", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const completed: string[] = []
+      yield* Effect.gen(function* () {
+        const hooks = yield* PluginHooks.Service
+        yield* hooks.register("session", "text.complete", (event) =>
+          Effect.sync(() => {
+            if (event.kind !== "generate") return
+            expect(event.type).toBe("text")
+            expect(event.text).toBe('{"verdict":"done","reason":"MASKED"}')
+            event.text = event.text.replace("MASKED", "All synthetic checks pass.")
+            completed.push(event.text)
+          }),
+        )
+      }).pipe(Effect.provide(LocationServiceMap.Service.get(session.location)))
+      const verdicts = reviewer('{"verdict":"done","reason":"MASKED"}')
+      yield* serve(verdicts.respond)
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Verify synthetic roundtrip" })
+      yield* sessions.wait(session.id)
+      expect(verdicts.asked()).toBe(1)
+      expect(completed).toEqual(['{"verdict":"done","reason":"All synthetic checks pass."}'])
+      expect(yield* goal(session.id)).toMatchObject({ status: "complete", reason: "All synthetic checks pass." })
+    }),
+  )
+
   it.live("keeps working in one execution until the reviewer finds the goal met", () =>
     Effect.gen(function* () {
       const session = yield* project()

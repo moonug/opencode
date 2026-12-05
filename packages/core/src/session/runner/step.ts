@@ -90,6 +90,7 @@ export const make = Effect.gen(function* () {
       ...(input.retryAttempt === undefined ? {} : { "opencode.retry.attempt": input.retryAttempt }),
     })
     const publisher = createLLMEventPublisher(bus, {
+      complete: input.prepared.complete,
       sessionID: input.sessionID,
       assistantMessageID: input.assistantMessageID,
       agent: input.agent,

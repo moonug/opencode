@@ -235,6 +235,86 @@ describe("State", () => {
   )
 })
 
+describe("State.changes", () => {
+  it.effect("detects nested permission edits and catalog ordering without comparing object identity", () =>
+    Effect.gen(function* () {
+      const agents = [
+        {
+          id: "first",
+          permissions: [
+            { action: "shell", resource: "*", effect: "ask" },
+            { action: "shell", resource: "fixture *", effect: "allow" },
+          ],
+        },
+        { id: "second", permissions: [] },
+      ]
+      let notifications = 0
+      const changed = State.changes(
+        (value: typeof agents) => value,
+        () => Effect.sync(() => void notifications++),
+      )
+
+      yield* changed(agents)
+      yield* changed(structuredClone(agents))
+      expect(notifications).toBe(1)
+
+      agents[0].permissions[1].effect = "deny"
+      yield* changed(agents)
+      expect(notifications).toBe(2)
+
+      agents[0].permissions.reverse()
+      yield* changed(agents)
+      expect(notifications).toBe(3)
+
+      agents.reverse()
+      yield* changed(agents)
+      yield* changed(structuredClone(agents))
+      expect(notifications).toBe(4)
+    }),
+  )
+
+  it.effect("preserves initial undefined projections and JSON field omission", () =>
+    Effect.gen(function* () {
+      let notifications = 0
+      const changed = State.changes(
+        (value: { label?: string } | undefined) => value,
+        () => Effect.sync(() => void notifications++),
+      )
+
+      yield* changed(undefined)
+      yield* changed(undefined)
+      expect(notifications).toBe(1)
+
+      yield* changed({ label: undefined })
+      yield* changed({})
+      expect(notifications).toBe(2)
+
+      yield* changed({ label: "изменено" })
+      yield* changed({ label: "изменено" })
+      expect(notifications).toBe(3)
+    }),
+  )
+
+  it.effect("retains the published projection when its notification fails", () =>
+    Effect.gen(function* () {
+      let notifications = 0
+      const changed = State.changes(
+        (value: string) => value,
+        () => {
+          notifications++
+          throw new Error("notification failed")
+        },
+      )
+
+      expect(Exit.isFailure(yield* Effect.exit(changed("first")))).toBe(true)
+      yield* changed("first")
+      expect(notifications).toBe(1)
+      expect(Exit.isFailure(yield* Effect.exit(changed("second")))).toBe(true)
+      expect(notifications).toBe(2)
+    }),
+  )
+})
+
 describe("State rebuild", () => {
   it.effect("leaves a retained value untouched when later registrations rebuild", () =>
     Effect.gen(function* () {

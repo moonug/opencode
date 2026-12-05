@@ -12,7 +12,8 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { DateTime, Effect, Stream } from "effect"
+import { DateTime, Deferred, Effect, Fiber, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
@@ -39,6 +40,95 @@ const transport = SessionModelTransport.Service.of({
   close: () => Effect.void,
   closeAll: Effect.void,
 })
+
+it.effect("completes text for each request kind with its identity, and preserves text without a hook", () =>
+  Effect.gen(function* () {
+    const hooks = yield* PluginHooks.Service
+    const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+    for (const kind of KINDS) {
+      const prepared = yield* requests[kind]({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: [],
+        messages: [],
+      })
+      expect(yield* prepared.complete("text", "original")).toBe("original")
+      const registration = yield* hooks.register("session", "text.complete", (event) =>
+        Effect.sync(() => {
+          expect(event).toEqual({
+            sessionID: session.id,
+            agent: Agent.ID.make("build"),
+            model: model.ref,
+            kind,
+            type: "text",
+            text: "original",
+          })
+          event.text = "completed"
+        }),
+      )
+      expect(yield* prepared.complete("text", "original")).toBe("completed")
+      yield* registration.dispose
+      expect(yield* prepared.complete("text", "original")).toBe("original")
+    }
+  }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+)
+
+it.effect("preserves primary one-percent headroom without shrinking compaction output budgets", () =>
+  Effect.gen(function* () {
+    const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+    const selected = { ...model, limit: { context: 100_000, output: 32_000 } }
+    const input = {
+      session,
+      agent: Agent.ID.make("build"),
+      model: selected,
+      system: [],
+      messages: [],
+      inputTokens: { measured: 80_000, estimated: 0 },
+    }
+    expect((yield* requests.primary(input)).request.maxTokens).toBe(19_000)
+    expect((yield* requests.compaction(input)).request.maxTokens).toBe(20_000)
+    expect((yield* requests.generate(input)).request.maxTokens).toBeUndefined()
+  }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+)
+
+for (const cancel of [false, true]) {
+  it.effect(`bounds a suspended completion hook${cancel ? " during cancellation" : ""}`, () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      const started = yield* Deferred.make<void>()
+      yield* hooks.register("session", "text.complete", (event) =>
+        Effect.gen(function* () {
+          event.text = "unfinished mutation"
+          yield* Deferred.succeed(started, undefined)
+          yield* Effect.never
+        }),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: [],
+        messages: [],
+      })
+      const completed: string[] = []
+      const fiber = yield* prepared.complete("text", "provider text").pipe(
+        Effect.tap((text) => Effect.sync(() => completed.push(text))),
+        Effect.uninterruptible,
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* Deferred.await(started)
+      const cancellation = cancel
+        ? yield* Fiber.interrupt(fiber).pipe(Effect.forkChild({ startImmediately: true }))
+        : undefined
+      yield* TestClock.adjust("5 seconds")
+      if (cancellation) yield* Fiber.join(cancellation)
+      yield* Fiber.await(fiber)
+      expect(completed).toEqual(["provider text"])
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+}
 
 describe("SessionModelRequest HTTP hooks", () => {
   it.effect(
@@ -182,14 +272,12 @@ describe("SessionModelRequest HTTP hooks", () => {
       }
 
       const required = yield* Effect.forEach([1, 2], () =>
-        requests
-          .primary({ session, agent: Agent.ID.make("build"), model, system: [], messages: [], tools })
-          .pipe(
-            Effect.map((prepared) => {
-              const tool = prepared.request.tools[0]
-              return tool?.type === "tool" ? tool.inputSchema.required : undefined
-            }),
-          ),
+        requests.primary({ session, agent: Agent.ID.make("build"), model, system: [], messages: [], tools }).pipe(
+          Effect.map((prepared) => {
+            const tool = prepared.request.tools[0]
+            return tool?.type === "tool" ? tool.inputSchema.required : undefined
+          }),
+        ),
       )
 
       expect(required).toEqual([

@@ -14,6 +14,7 @@ import { Api } from "../api"
 import { wantsMediaRefs } from "../media-uri"
 import {
   ConflictError,
+  AgentNotFoundError,
   CommandExecutionError,
   CommandNotFoundError,
   FormAlreadySettledError,
@@ -108,6 +109,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 title: ctx.payload.title,
                 agent: ctx.payload.agent,
                 model: ctx.payload.model,
+                experimental: ctx.payload.experimental,
                 metadata: ctx.payload.metadata,
                 permissions: ctx.payload.permissions,
                 ...(ctx.payload.parentID === undefined
@@ -228,6 +230,27 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           yield* session
             .switchModel({ sessionID: ctx.params.sessionID, model: ctx.payload.model })
             .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+          return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle(
+        "session.agentModel.select",
+        Effect.fn(function* (ctx) {
+          yield* session
+            .selectAgentModel({
+              sessionID: ctx.params.sessionID,
+              agentID: ctx.params.agentID,
+              model: ctx.payload.model,
+              pinned: ctx.payload.pinned,
+            })
+            .pipe(
+              Effect.catchTag("Session.NotFoundError", missingSession),
+              Effect.catchTag(
+                "Session.AgentNotFoundError",
+                (error) => new AgentNotFoundError({ agentID: error.agent, message: error.message }),
+              ),
+              locationErrors,
+            )
           return HttpApiSchema.NoContent.make()
         }),
       )

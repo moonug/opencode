@@ -42,6 +42,9 @@ export type Settings = {
   auto: boolean
   /** Room kept free below the model's limits before compacting: a share such as "20%", or tokens. Unset keeps 15%, and at least 16k, free. */
   buffer?: number | string
+  /** Additional early triggers; neither changes the summary request's budget. */
+  token_threshold?: number
+  context_threshold?: number
   /** Tokens of recent conversation kept verbatim beside the summary. */
   keep: number
   /** Summarize in the background as the context nears the threshold, so automatic compaction can swap it in. */
@@ -166,6 +169,8 @@ const CACHE_MARGIN = 30_000
 const PRECOMPUTED_TAIL_SHARE = 0.4
 /** Failed background summaries after which no new one starts until the next compaction. */
 const PRECOMPUTE_MAX_FAILURES = 2
+/** A configured threshold starts its background summary at this share of the threshold. */
+const PRECOMPUTE_RATIO = 0.85
 
 const SUMMARY_TEMPLATE = `You MUST use this format for your response (you may omit sections that aren't applicable). Do not include the <template> tags in your response.
 <template>
@@ -288,7 +293,7 @@ export const layer = Layer.effect(
             .pipe(Effect.orElseSucceed(() => undefined)))) ??
         context.model
       const ceiling = calculateCeiling(model.limit, buffer)
-      // An unknown window never triggers auto compaction, but the compaction request still needs a size to aim for.
+      // Unknown windows still need a finite target for summary requests.
       const cap = Number.isFinite(ceiling)
         ? ceiling
         : calculateCeiling({ ...model.limit, context: UNKNOWN_WINDOW }, buffer)
@@ -356,10 +361,18 @@ export const layer = Layer.effect(
       // An unknown window has an infinite ceiling, which this never reaches. Past the ceiling it still starts: at the
       // end of a turn, the next prompt then swaps it in instead of waiting for a summary.
       const ceiling = calculateCeiling(context.model.limit, settings.buffer)
+      const configured = calculateThreshold(context.model.limit, settings)
       const estimate = given ?? estimatePrompt(context)
-      const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
-      const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
-      if (total(estimate) < ceiling - Math.min(PRECOMPUTE_LEAD, (ceiling - cycleStart) / 2)) return
+      if (configured < Number.POSITIVE_INFINITY) {
+        // A configured threshold replaces the default lead: the summary starts at 85% of it.
+        const threshold = Math.min(ceiling, configured)
+        if (due(context, ceiling, estimate)) return
+        if (total(estimate) < threshold * PRECOMPUTE_RATIO) return
+      } else {
+        const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
+        const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
+        if (total(estimate) < ceiling - Math.min(PRECOMPUTE_LEAD, (ceiling - cycleStart) / 2)) return
+      }
 
       const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
       const anchor = context.messages[anchorIndex]
@@ -435,7 +448,8 @@ export const layer = Layer.effect(
       // An encrypted native window estimates as nothing, so wait for a response to measure it.
       const measured = messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
       if (measured < messages.findLastIndex(SessionHistory.isNativeCompaction)) return false
-      return total(estimate ?? estimatePrompt(context)) >= ceiling
+      const tokens = total(estimate ?? estimatePrompt(context))
+      return tokens >= ceiling || tokens > calculateThreshold(context.model.limit, state.get())
     }
 
     /**
@@ -491,7 +505,7 @@ export const layer = Layer.effect(
             context.model.limit,
             size && { ...size, estimated: size.estimated + Token.estimate(prompt) },
           )
-          const reply = yield* stream(context, prompted, prepared.options, background)
+          const reply = yield* stream(context, prompted, prepared.options, prepared.complete, background)
           if (filled(reply.text)) return reply
 
           const nudged = fitOutput(
@@ -499,7 +513,7 @@ export const layer = Layer.effect(
             context.model.limit,
             size && { ...size, estimated: size.estimated + Token.estimate(prompt) + Token.estimate(NUDGE) },
           )
-          const retry = yield* stream(context, nudged, prepared.options, background)
+          const retry = yield* stream(context, nudged, prepared.options, prepared.complete, background)
           if (filled(retry.text)) return retry
           return yield* Effect.fail<Failure>({
             error: {
@@ -697,16 +711,11 @@ export const layer = Layer.effect(
     })
 
     /**
-     * History that has to change is sent as text rather than as edited messages: `[previous compaction][transcript]`,
-     * the conversation since that compaction as one text message. A previous summary always stays in front, while
-     * its verbatim recent part becomes the oldest transcript entry; a previous native window stays exactly as the
-     * provider made it. The transcript has no tool definitions, which the summary does not need and which no longer
-     * share a cached prefix, and leaves out reasoning, media, and instruction updates.
+     * Keep the hooked checkpoint whole: rebuilding it from storage would undo masking.
      *
-     * When the whole transcript does not fit, exchanges are shortened oldest first, one level at a time, until it
-     * does (see `flattenMessage` for the levels): every exchange reaches a level before any reaches the next, so
-     * detail is lost from the oldest history first and whole exchanges are omitted only as a last resort. The newest
-     * exchange is never omitted; undefined when the transcript cannot fit even so.
+     * Later history becomes one text message without tool definitions, reasoning, media or instruction updates.
+     * Exchanges are shortened oldest first, one level at a time; whole exchanges are omitted only as a last resort.
+     * The newest exchange is never omitted. An oversized checkpoint can therefore make shrinking impossible.
      */
     const flattenAndDropOldest = (request: LLMRequest, context: SessionContext.Loaded, target: number) => {
       const previous = previousCompaction(context.messages)
@@ -716,36 +725,26 @@ export const layer = Layer.effect(
             (previous !== undefined && message.id === previous.id) ||
             message.content.some((part) => part.type === "compaction"),
         ) + 1
-      const summary = previous !== undefined && !SessionHistory.isNativeCompaction(previous) ? previous : undefined
-      // TODO: Read the previous summary from the hooked request once it no longer merges summary and recent into one
-      // message. Until then it is rebuilt from storage, which drops a compaction hook's edits to that message.
-      const lead = summary
-        ? toLLMMessages([{ ...summary, metadata: { ...summary.metadata, recent: "" } }], context.model.ref)
-        : request.messages.slice(0, end)
-      const recent = summary ? SessionRecentText.kept(summary) : ""
+      const lead = request.messages.slice(0, end)
 
       // A user message and everything after it, up to the next one, is one exchange. Each is rendered at every level
-      // once, so shortening is running arithmetic over these sizes. The previous summary's recent part is already
-      // shortened text: whole until it is omitted.
-      const exchanges = [
-        ...(recent ? [TRANSCRIPT_LEVELS.map((level) => (level === OMITTED ? "" : recent))] : []),
-        ...request.messages
-          .slice(end)
-          .reduce<Message[][]>((groups, message) => {
-            if (message.role === "user" || groups.length === 0) groups.push([message])
-            else groups[groups.length - 1].push(message)
-            return groups
-          }, [])
-          .map((group) =>
-            TRANSCRIPT_LEVELS.map((level) =>
-              group
-                .map((message) => flattenMessage(message, level))
-                .filter(Boolean)
-                .join("\n"),
-            ),
-          )
-          .filter((renders) => renders[0]),
-      ]
+      // once, so shortening is running arithmetic over these sizes.
+      const exchanges = request.messages
+        .slice(end)
+        .reduce<Message[][]>((groups, message) => {
+          if (message.role === "user" || groups.length === 0) groups.push([message])
+          else groups[groups.length - 1].push(message)
+          return groups
+        }, [])
+        .map((group) =>
+          TRANSCRIPT_LEVELS.map((level) =>
+            group
+              .map((message) => flattenMessage(message, level))
+              .filter(Boolean)
+              .join("\n"),
+          ),
+        )
+        .filter((renders) => renders[0])
       if (exchanges.length === 0) return undefined
       const note = (omitted: number) =>
         omitted ? `[${omitted} older ${omitted === 1 ? "exchange" : "exchanges"} omitted]\n\n` : ""
@@ -782,6 +781,7 @@ export const layer = Layer.effect(
       context: SessionContext.Loaded,
       request: LLMRequest,
       options: StreamOptions,
+      complete: SessionModelRequest.Prepared["complete"],
       background?: Background,
     ) => {
       const sessionID = context.session.id
@@ -830,6 +830,7 @@ export const layer = Layer.effect(
             }
           },
         ),
+        Effect.flatMap((result) => complete("text", result.text).pipe(Effect.map((text) => ({ ...result, text })))),
       )
     }
 
@@ -1154,6 +1155,14 @@ const calculateCeiling = (limit: SessionContext.Loaded["model"]["limit"], buffer
   if (tokens !== undefined && tokens < window) return window - tokens
   return window - Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * RESERVE_MIN ? RESERVE_MIN : 0)
 }
+
+const calculateThreshold = (limit: SessionContext.Loaded["model"]["limit"], settings: Settings) =>
+  Math.min(
+    settings.token_threshold ?? Number.POSITIVE_INFINITY,
+    limit.context > 0 && settings.context_threshold !== undefined
+      ? limit.context * settings.context_threshold
+      : Number.POSITIVE_INFINITY,
+  )
 
 /**
  * The largest summary request that leaves `RESERVE_MIN` of the window for the summary, or less when the request

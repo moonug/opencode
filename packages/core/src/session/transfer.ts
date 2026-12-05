@@ -118,6 +118,7 @@ const layer = Layer.effect(
               title: input.data.info.title,
               agent: input.data.info.agent,
               model: input.data.info.model,
+              experimental: input.data.info.experimental,
               metadata: input.data.info.metadata,
               permissions: input.data.info.permissions,
             },

@@ -303,6 +303,9 @@ export function createPluginContext(input: {
           if (!selection) return
           return { providerID: selection.providerID, modelID: selection.modelID, variant: selection.variant }
         },
+        snapshot() {
+          return host.local.model.snapshot()
+        },
         variant: {
           list: () => host.local.model.variant.list(),
           set(variant) {

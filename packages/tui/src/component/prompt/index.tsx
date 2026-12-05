@@ -1166,6 +1166,13 @@ export function Prompt(props: PromptProps) {
       toast.show({ message: "Editor context cannot be queued", variant: "warning" })
       return false
     }
+    try {
+      if (props.sessionID) await local.model.waitForSessionSelectionWrites(props.sessionID)
+      else await local.model.waitUntilReady()
+    } catch (error) {
+      toast.show({ title: "Failed to save agent model", message: errorMessage(error), variant: "error" })
+      return false
+    }
     const agent = local.agent.current()
     if (!agent) return false
     const selection = local.model.selection()
@@ -1249,6 +1256,7 @@ export function Prompt(props: PromptProps) {
           id: selection.modelID,
           variant,
         },
+        experimental: { agentModels: local.model.newSessionSelections() },
       })
       if (newSessionID !== undefined) created.request.catch(() => args.restoreNewSessionID(newSessionID))
       sessionID = created.id

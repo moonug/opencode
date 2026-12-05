@@ -19,6 +19,12 @@ export const Plugin = define({
           ...(entry.info.compaction.auto === undefined ? {} : { auto: entry.info.compaction.auto }),
           ...(entry.info.compaction.background === undefined ? {} : { background: entry.info.compaction.background }),
           ...(entry.info.compaction.buffer === undefined ? {} : { buffer: entry.info.compaction.buffer }),
+          ...(entry.info.compaction.token_threshold === undefined
+            ? {}
+            : { token_threshold: entry.info.compaction.token_threshold }),
+          ...(entry.info.compaction.context_threshold === undefined
+            ? {}
+            : { context_threshold: entry.info.compaction.context_threshold }),
           ...(entry.info.compaction.keep?.tokens === undefined ? {} : { keep: entry.info.compaction.keep.tokens }),
         })
       }

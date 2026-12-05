@@ -538,6 +538,55 @@ it.effect("auto compaction estimates current content against the buffered prompt
       time: { created: 0, completed: 0 },
     })
     expect(yield* due({ ...grown, messages: [checkpoint] })).toBe(false)
+    for (const [settings, limit, boundary] of [
+      [{ token_threshold: 350_000 }, { context: 1_000_000, output: 32_000 }, 350_000],
+      [{ context_threshold: 0.5 }, { context: 400_000, input: 300_000, output: 32_000 }, 200_000],
+      [{ token_threshold: 350_000, context_threshold: 0.5 }, { context: 400_000, output: 32_000 }, 200_000],
+      [{ token_threshold: 350_000, context_threshold: 0.5 }, { context: 1_000_000, output: 32_000 }, 350_000],
+      [{ token_threshold: 350_000 }, { context: 0, output: 0 }, 350_000],
+    ] as const) {
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* compaction.transform((editor) => editor.configure(settings))
+          for (const delta of [-1, 0, 1]) {
+            expect(yield* due(input(boundary + delta, limit))).toBe(delta > 0)
+            expect(yield* due(native(boundary + delta, limit))).toBe(delta > 0)
+            expect(yield* due(input(1, limit), { measured: boundary - 100, estimated: 100 + delta })).toBe(delta > 0)
+            expect(yield* due(native(1, limit), { measured: boundary - 100, estimated: 100 + delta })).toBe(delta > 0)
+          }
+          expect(yield* due({ ...grown, messages: [checkpoint] })).toBe(false)
+          expect(
+            yield* due({
+              ...input(boundary + 1, limit),
+              messages: [assistant, { ...checkpoint, native: { messages: [] } }, user],
+            }),
+          ).toBe(false)
+        }),
+      )
+    }
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* compaction.transform((editor) => editor.configure({ token_threshold: 350_000, context_threshold: 1 }))
+        for (const context of [input(1, contextLimited), native(1, contextLimited)]) {
+          expect(yield* due(context, { measured: 83_000, estimated: 999 })).toBe(false)
+          expect(yield* due(context, { measured: 83_000, estimated: 1_000 })).toBe(true)
+        }
+      }),
+    )
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* compaction.transform((editor) => editor.configure({ context_threshold: 0.5 }))
+        expect(yield* due(input(1_000_000, { context: 0, output: 0 }))).toBe(false)
+        expect(yield* due(input(1, { context: 0, output: 0 }), { measured: 500_000, estimated: 500_000 })).toBe(false)
+      }),
+    )
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* compaction.transform((editor) => editor.configure({ auto: false, token_threshold: 1 }))
+        expect(yield* due(grown)).toBe(false)
+        expect(yield* compaction.compact({ reason: "overflow", context: grown })).toEqual({ status: "skipped" })
+      }),
+    )
   }),
 )
 
@@ -968,6 +1017,24 @@ it.effect("compaction keeps the output limit for a request that fits its target"
   }),
 )
 
+for (const reason of ["manual", "overflow"] as const) {
+  it.effect(`${reason} compaction does not wait for automatic thresholds`, () =>
+    Effect.gen(function* () {
+      requests = []
+      const compaction = yield* SessionCompaction.Service
+      yield* compaction.transform((editor) => editor.configure({ token_threshold: 350_000, context_threshold: 0.5 }))
+      const session = yield* insertSession(Session.ID.create())
+      const messages = [textUser("Summarize this conversation."), measured("Recent answer", 40_000)]
+      const context = loaded(session, messages)
+      expect(yield* compaction.compact({ reason: "auto", context })).toEqual({ status: "skipped" })
+      expect(
+        yield* reason === "manual" ? compactManually(session, messages) : compaction.compact({ reason, context }),
+      ).toEqual({ status: "completed" })
+      expect(requests).toHaveLength(1)
+    }),
+  )
+}
+
 it.effect("compaction hooks can supply the summary instead of the model", () =>
   Effect.gen(function* () {
     requests = []
@@ -1277,6 +1344,38 @@ it.effect("summary measured recovery reuses usage only for the matching agent", 
   }),
 )
 
+for (const background of [false, true]) {
+  it.effect(`completes ${background ? "background" : "foreground"} summary before persistence`, () =>
+    Effect.gen(function* () {
+      requests = []
+      const session = yield* insertSession(Session.ID.make(`ses_summary_complete_${background}`))
+      const history = precomputeHistory()
+      const store = yield* SessionStore.Service
+      yield* storeMessages(session.id, history.due)
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "text.complete", (event) =>
+        Effect.sync(() => {
+          expect(event.sessionID).toBe(session.id)
+          expect(event.kind).toBe("compaction")
+          expect(event.type).toBe("text")
+          expect(event.text).toBe("## Objective\n- manual summary")
+          event.text = "## Objective\n- restored summary"
+        }),
+      )
+      const compaction = yield* SessionCompaction.Service
+      yield* compaction.transform((editor) => editor.configure({ background }))
+      if (background) yield* compaction.precompute(Effect.succeed(loaded(session, history.near)))
+      expect(yield* compaction.compact({ reason: "auto", context: loaded(session, history.due) })).toEqual({
+        status: "completed",
+      })
+      expect(requests).toHaveLength(1)
+      expect((yield* store.context(session.id)).find((message) => message.type === "compaction")).toMatchObject({
+        summary: "## Objective\n- restored summary",
+      })
+    }),
+  )
+}
+
 it.effect("background summaries stay off when disabled", () =>
   Effect.gen(function* () {
     requests = []
@@ -1344,6 +1443,42 @@ it.effect("automatic compaction swaps in the background summary without another 
     )
   }),
 )
+
+for (const settings of [{ token_threshold: 100_000 }, { context_threshold: 0.5 }]) {
+  it.effect(`background preparation follows ${Object.keys(settings)[0]} without shrinking the summary budget`, () =>
+    Effect.gen(function* () {
+      requests = []
+      const compaction = yield* SessionCompaction.Service
+      yield* compaction.transform((editor) => editor.configure({ background: true }))
+      yield* compaction.transform((editor) => editor.configure(settings))
+      const session = yield* insertSession(Session.ID.create())
+      const near = [textUser("First question"), measured("First answer", 70_000), textUser("Second question")]
+      const anchor = measured("Second answer", 90_000)
+      const messages = [...near, anchor, textUser("Third question"), measured("Third answer", 110_000)]
+      yield* storeMessages(session.id, messages)
+      yield* compaction.precompute(Effect.succeed(loaded(session, [...near, anchor])), {
+        measured: 80_000,
+        estimated: 4_999,
+      })
+      expect(requests).toHaveLength(0)
+      yield* compaction.precompute(Effect.succeed(loaded(session, [...near, anchor])), {
+        measured: 80_000,
+        estimated: 5_000,
+      })
+      expect(yield* compaction.compact({ reason: "auto", context: loaded(session, messages) })).toEqual({
+        status: "completed",
+      })
+      expect(requests).toHaveLength(1)
+      expect(JSON.stringify(requests[0].messages)).toContain("Second question")
+      expect(JSON.stringify(requests[0].messages)).not.toContain("Second answer")
+      expect(requests[0].maxTokens).toBe(30_000)
+      const store = yield* SessionStore.Service
+      expect(
+        yield* compaction.compact({ reason: "auto", context: loaded(session, yield* store.context(session.id)) }),
+      ).toEqual({ status: "skipped" })
+    }),
+  )
+}
 
 it.effect("automatic compaction waits for a background summary still being written", () =>
   Effect.gen(function* () {

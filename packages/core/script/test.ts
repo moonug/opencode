@@ -30,6 +30,10 @@ const environment = {
   OPENCODE_CONFIG_DIR: path.join(home, ".config", "opencode"),
   OPENCODE_CONFIG: undefined,
   OPENCODE_CONFIG_CONTENT: undefined,
+  // The global paths honour these overrides, so the test must not inherit the host's.
+  OPENCODE_DATA_DIR: undefined,
+  OPENCODE_CACHE_DIR: undefined,
+  OPENCODE_STATE_DIR: undefined,
   TMPDIR: temporary,
   ...(process.platform === "win32" ? { USERPROFILE: home, TMP: temporary, TEMP: temporary } : {}),
 }

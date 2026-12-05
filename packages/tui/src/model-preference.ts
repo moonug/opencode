@@ -10,6 +10,7 @@ export type ModelPreferenceModel = {
 }
 
 export type ModelPreference = {
+  agents?: Record<string, ModelPreferenceModel | undefined>
   recent: ModelPreferenceModel[]
   favorite: ModelPreferenceModel[]
   variant: Record<string, string | undefined>
@@ -36,6 +37,18 @@ function variants(value: unknown) {
       if (key.length === 0 || typeof item !== "string" || item.length === 0) return []
       // Preserve explicit "default" so it can override an agent's configured variant.
       return [[key, item]] as const
+    }),
+  )
+}
+
+function agents(value: unknown): ModelPreference["agents"] {
+  if (!isRecord(value)) return {}
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, item]) => {
+      if (!key || !isRecord(item)) return []
+      if (typeof item.providerID !== "string" || !item.providerID) return []
+      if (typeof item.modelID !== "string" || !item.modelID) return []
+      return [[key, { ...item, providerID: item.providerID, modelID: item.modelID }]]
     }),
   )
 }
@@ -95,6 +108,7 @@ export function decodeModelPreference(value: unknown): ModelPreferenceDocument {
   const root = isRecord(value) ? value : {}
   return {
     ...root,
+    ...(root.agents === undefined ? {} : { agents: agents(root.agents) }),
     recent: models(root.recent),
     favorite: models(root.favorite),
     variant: variants(root.variant),
@@ -104,6 +118,7 @@ export function decodeModelPreference(value: unknown): ModelPreferenceDocument {
 
 function preference(value: ModelPreferenceDocument): ModelPreference {
   return {
+    agents: value.agents,
     recent: value.recent,
     favorite: value.favorite,
     variant: value.variant,
@@ -113,6 +128,7 @@ function preference(value: ModelPreferenceDocument): ModelPreference {
 
 function patch(value: Partial<ModelPreference>) {
   return {
+    ...(value.agents === undefined ? {} : { agents: agents(value.agents) }),
     ...(value.recent === undefined ? {} : { recent: models(value.recent) }),
     ...(value.favorite === undefined ? {} : { favorite: models(value.favorite) }),
     ...(value.variant === undefined ? {} : { variant: variants(value.variant) }),
@@ -162,6 +178,11 @@ export function createModelPreferenceRepository(filePath: string) {
 
   return {
     load,
+    saveAgent(agentID: string, model: ModelPreferenceModel) {
+      return update((current) => ({
+        agents: { ...current.agents, [agentID]: { ...current.agents?.[agentID], ...model } },
+      }))
+    },
     addRecent(model: ModelPreferenceModel) {
       return update((current) => ({ recent: recentModels(model, current.recent) }))
     },
@@ -191,11 +212,15 @@ export function createModelPreferenceRepository(filePath: string) {
         watcher = undefined
       }
     },
-    async resolveVariant(model: ModelPreferenceModel) {
-      return normalizeModelVariant((await load()).variant[modelPreferenceKey(model)])
-    },
-    saveVariant(model: ModelPreferenceModel, value: string | undefined) {
+    async resolveVariant(model: ModelPreferenceModel, agentID?: string) {
+      const current = await load()
       const key = modelPreferenceKey(model)
+      return normalizeModelVariant(
+        (agentID === undefined ? undefined : current.variant[`${agentID}/${key}`]) ?? current.variant[key],
+      )
+    },
+    saveVariant(model: ModelPreferenceModel, value: string | undefined, agentID?: string) {
+      const key = `${agentID === undefined ? "" : `${agentID}/`}${modelPreferenceKey(model)}`
       const next = normalizeModelVariant(value) ?? "default"
       return update((current) => ({ variant: { ...current.variant, [key]: next } }))
     },

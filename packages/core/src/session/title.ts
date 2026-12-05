@@ -104,10 +104,14 @@ export const layer = Layer.effect(
       )
       yield* recordUsage
       if (failed) return
-      return chunks
-        .filter((chunk) => !commentary.has(chunk.id))
-        .map((chunk) => chunk.text)
-        .join("")
+      const text = yield* prepared.complete(
+        "text",
+        chunks
+          .filter((chunk) => !commentary.has(chunk.id))
+          .map((chunk) => chunk.text)
+          .join(""),
+      )
+      return text
         .split("\n")
         .map((line) => line.trim())
         .find((line) => line.length > 0)

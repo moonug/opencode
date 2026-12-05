@@ -97,6 +97,8 @@ import type {
   ExperimentalSessionImportOutput,
   ExperimentalSessionExportInput,
   ExperimentalSessionExportOutput,
+  ExperimentalSessionAgentModelSelectInput,
+  ExperimentalSessionAgentModelSelectOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
@@ -464,6 +466,7 @@ const EndpointSessionCreate = (raw: RawClient["server.session"]) => (input?: Ses
         title: input?.["title"],
         agent: input?.["agent"],
         model: input?.["model"],
+        experimental: input?.["experimental"],
         location: input?.["location"],
         metadata: input?.["metadata"],
         permissions: input?.["permissions"],
@@ -839,6 +842,15 @@ const EndpointExperimentalSessionExport =
       ),
     )
 
+const EndpointExperimentalSessionAgentModelSelect =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionAgentModelSelectInput) =>
+    preserveEffect<ExperimentalSessionAgentModelSelectOutput>()(
+      raw["session.agentModel.select"]({
+        params: { sessionID: input["sessionID"], agentID: input["agentID"] },
+        payload: { model: input["model"], pinned: input["pinned"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalSessionSkill = (raw: RawClient["server.session"]) => (input: ExperimentalSessionSkillInput) =>
   preserveEffect<ExperimentalSessionSkillOutput>()(
     raw["session.skill"]({
@@ -895,6 +907,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   stats: EndpointExperimentalSessionStats(raw),
   import: EndpointExperimentalSessionImport(raw),
   export: EndpointExperimentalSessionExport(raw),
+  agentModel: { select: EndpointExperimentalSessionAgentModelSelect(raw) },
   skill: EndpointExperimentalSessionSkill(raw),
   wait: EndpointExperimentalSessionWait(raw),
   instructions: {

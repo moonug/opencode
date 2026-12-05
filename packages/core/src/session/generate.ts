@@ -73,6 +73,6 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
     const response = yield* llm.generate(prepared.request, prepared.options).pipe(ModelRetry.retry)
     const usage = SessionUsage.record(response.usage, model.cost)
     yield* bus.publish(SessionEvent.UsageRecorded, { sessionID: selection.session.id, source: "generate", ...usage })
-    return { text: response.text, ...usage }
+    return { text: yield* prepared.complete("text", response.text), ...usage }
   }).pipe(instances.provide(input.session))
 })

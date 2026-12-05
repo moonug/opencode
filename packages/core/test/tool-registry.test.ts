@@ -1563,6 +1563,51 @@ describe("Tool", () => {
     }),
   )
 
+  it.effect("decodes CodeMode class inputs after the before hook", () =>
+    Effect.gen(function* () {
+      class Question extends Schema.Class<Question>("Question")({ text: Schema.String }) {
+        answer() {
+          return `${this.text} answered`
+        }
+      }
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      const seen: unknown[] = []
+      yield* hooks.register("tool", "execute.before", (event) =>
+        Effect.sync(() => {
+          if (event.tool !== "question") return
+          expect(event.input).not.toBeInstanceOf(Question)
+          seen.push(event.input)
+        }),
+      )
+      yield* transform(service, {
+        question: {
+          name: "question",
+          description: "Answer a decoded question",
+          input: Question,
+          output: Schema.String,
+          execute: (input: Question) =>
+            Effect.sync(() => {
+              expect(input).toBeInstanceOf(Question)
+              return { output: input.answer() }
+            }),
+        },
+      })
+      const result = yield* executeTool(service, {
+        sessionID,
+        ...identity,
+        call: {
+          type: "tool-call",
+          id: "class-input",
+          name: "execute",
+          input: { code: 'return await tools.question({ text: "Hello" })' },
+        },
+      })
+      expect(result).toMatchObject({ status: "completed", output: { output: "Hello answered" } })
+      expect(seen).toEqual([{ text: "Hello" }])
+    }),
+  )
+
   it.effect("registers, advertises, and executes a Zod tool", () =>
     Effect.gen(function* () {
       const service = yield* Tool.Service

@@ -156,6 +156,7 @@ export type SessionCreateInput = {
   readonly title?: string | undefined
   readonly agent?: Agent.ID | undefined
   readonly model?: Model.Ref | undefined
+  readonly experimental?: Session.Experimental | undefined
   readonly location?: Location.PublicRef | undefined
   readonly metadata?: Session.Metadata | undefined
   readonly permissions?: Permission.Ruleset | undefined
@@ -571,6 +572,17 @@ export type ExperimentalSessionExportOperation<E = never> = (
   input: ExperimentalSessionExportInput,
 ) => Effect.Effect<ExperimentalSessionExportOutput, E>
 
+export type ExperimentalSessionAgentModelSelectInput = {
+  readonly sessionID: Session.ID
+  readonly agentID: Agent.ID
+  readonly model: Model.Ref | null
+  readonly pinned?: boolean | undefined
+}
+export type ExperimentalSessionAgentModelSelectOutput = void
+export type ExperimentalSessionAgentModelSelectOperation<E = never> = (
+  input: ExperimentalSessionAgentModelSelectInput,
+) => Effect.Effect<ExperimentalSessionAgentModelSelectOutput, E>
+
 export type ExperimentalSessionSkillInput = {
   readonly sessionID: Session.ID
   readonly id: Skill.ID
@@ -638,6 +650,7 @@ export type ExperimentalSessionLogOutput =
             readonly title?: string | undefined
             readonly agent?: Agent.ID | undefined
             readonly model?: Model.Ref | undefined
+            readonly experimental?: Session.Experimental | undefined
             readonly metadata?: Session.Metadata | undefined
             readonly permissions?: Permission.Ruleset | undefined
             readonly version: string
@@ -671,6 +684,22 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly model: Model.Ref
             readonly previous?: Model.Ref | undefined
+          }
+        }
+      | {
+          readonly id: Event.ID
+          readonly created: number
+          readonly metadata?: { readonly [x: string]: unknown } | undefined
+          readonly type: "session.agent.model.selected"
+          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
+          readonly location?:
+            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
+            | undefined
+          readonly data: {
+            readonly sessionID: Session.ID
+            readonly agent: Agent.ID
+            readonly model: Model.Ref | null
+            readonly pinned?: boolean | undefined
           }
         }
       | {
@@ -1444,6 +1473,7 @@ export interface ExperimentalSessionApi<E = never> {
   readonly stats: ExperimentalSessionStatsOperation<E>
   readonly import: ExperimentalSessionImportOperation<E>
   readonly export: ExperimentalSessionExportOperation<E>
+  readonly agentModel: { readonly select: ExperimentalSessionAgentModelSelectOperation<E> }
   readonly skill: ExperimentalSessionSkillOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
   readonly instructions: {
@@ -2107,6 +2137,7 @@ export type EventSubscribeInput = {
         | "session.created"
         | "session.agent.selected"
         | "session.model.selected"
+        | "session.agent.model.selected"
         | "session.moved"
         | "session.renamed"
         | "session.metadata.updated"
