@@ -1,6 +1,7 @@
 export * as State from "./state.js"
 
 import { Cause, Context, Effect, Exit, Fiber, Scope } from "effect"
+import { Hash } from "@opencode/util/hash"
 
 /**
  * A synchronous, replayable edit to the current domain state.
@@ -138,7 +139,7 @@ export function changes<State>(
   let published: string | undefined
   return (state) =>
     Effect.suspend(() => {
-      const next = JSON.stringify(project(state)) ?? ""
+      const next = Hash.sha256(JSON.stringify(project(state)) ?? "")
       if (next === published) return Effect.void
       published = next
       return notify(state)
