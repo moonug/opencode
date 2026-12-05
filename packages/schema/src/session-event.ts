@@ -25,6 +25,7 @@ import { SessionInbox } from "./session-inbox.js"
 import { Project } from "./project.js"
 import { SessionFork } from "./session-fork.js"
 import { Permission } from "./permission.js"
+import { SessionExperimental } from "./session-experimental.js"
 
 const Base = {
   sessionID: SessionID,
@@ -49,6 +50,7 @@ export const Created = Event.durable({
     title: Schema.String.pipe(optional),
     agent: Agent.ID.pipe(optional),
     model: Model.Ref.pipe(optional),
+    experimental: SessionExperimental.Experimental.pipe(optional),
     /** Host-supplied annotations resolved at creation, including any inherited from a parent. */
     metadata: SessionMetadata.pipe(optional),
     permissions: Permission.Ruleset.pipe(optional),
@@ -78,6 +80,18 @@ export const ModelSelected = Event.durable({
   },
 })
 export type ModelSelected = typeof ModelSelected.Type
+
+export const AgentModelSelected = Event.durable({
+  type: "session.agent.model.selected",
+  ...options,
+  schema: {
+    ...Base,
+    agent: Agent.ID,
+    model: Schema.NullOr(Model.Ref),
+    pinned: Schema.Boolean.pipe(optional),
+  },
+})
+export type AgentModelSelected = typeof AgentModelSelected.Type
 
 export const Moved = Event.durable({
   type: "session.moved",
@@ -666,6 +680,7 @@ export const Definitions = Event.inventory(
   Created,
   AgentSelected,
   ModelSelected,
+  AgentModelSelected,
   Moved,
   Renamed,
   MetadataUpdated,
