@@ -32,3 +32,8 @@ UPCOMING_CHANGELOG.md
 logs/
 *.bun-build
 tsconfig.tsbuildinfo
+
+# Local vibe workspace: personal notes, snapshots, one-off scripts
+vibe/*.md
+vibe/*.json
+vibe/*.ts
