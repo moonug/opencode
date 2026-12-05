@@ -2,7 +2,14 @@ import { expect, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { createRoot, createSignal } from "solid-js"
 import { createData, type CreateDataInput } from "../src/solid"
-import { OpenCode, type ModelInfo, type OpenCodeEvent, type Project, type SessionInfo } from "../src/promise"
+import {
+  OpenCode,
+  type AgentInfo,
+  type ModelInfo,
+  type OpenCodeEvent,
+  type Project,
+  type SessionInfo,
+} from "../src/promise"
 
 const session = (viewed: number): SessionInfo => ({
   id: "ses_refresh",
@@ -12,6 +19,62 @@ const session = (viewed: number): SessionInfo => ({
   outcome: "succeeded",
   time: { created: 0, updated: 0, idle: 2, viewed },
   location: { directory: "/project" },
+})
+
+test("preserves agent permissions across locations and refreshes without sharing rule objects", async () => {
+  const current = { resource: "before/Юникод *" }
+  const agents = () =>
+    ["build", "review", "empty"].map((id) => ({
+      id,
+      name: id,
+      request: { settings: {}, headers: {}, body: {} },
+      system: "Agent instructions",
+      mode: "primary",
+      hidden: false,
+      permissions:
+        id === "empty"
+          ? []
+          : ["", current.resource, "constructor", "__proto__", "\ud800", "*"].flatMap((resource) => [
+              { action: "shell", resource, effect: "allow" },
+              { action: "read", resource, effect: "ask" },
+              { action: "shell", resource, effect: "deny" },
+            ]),
+    })) satisfies AgentInfo[]
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async (input, init) => {
+      const url = new URL((input instanceof Request ? input : new Request(input, init)).url)
+      expect(url.pathname).toBe("/api/agent")
+      return Response.json({ location: { directory: url.searchParams.get("location[directory]") }, data: agents() })
+    },
+  })
+  const setup = createRoot((dispose) => ({
+    data: createData({ api: () => api, directory: "/project", event: { on: () => () => {}, listen: () => () => {} } }),
+    dispose,
+  }))
+  const locations = [{ directory: "/project" }, { directory: "/other" }]
+  try {
+    for (const resource of ["before/Юникод *", "after/Юникод ?"]) {
+      current.resource = resource
+      for (const location of locations) {
+        setup.data.location.agent.invalidate(location)
+        await setup.data.location.agent.sync(location)
+        const loaded = setup.data.location.agent.list(location) ?? []
+        expect(loaded).toEqual(agents())
+        expect(loaded[0].permissions[0]).not.toBe(loaded[1].permissions[0])
+        expect(loaded[0].permissions[0]).not.toBe(loaded[0].permissions[1])
+      }
+      const first = setup.data.location.agent.list(locations[0]) ?? []
+      const second = setup.data.location.agent.list(locations[1]) ?? []
+      expect(first[0].permissions[0]).not.toBe(second[0].permissions[0])
+      first[0].permissions[0].resource = "changed by a consumer"
+      expect(first[1].permissions[0].resource).toBe("")
+      expect(first[0].permissions[1].resource).toBe("")
+      expect(second).toEqual(agents())
+    }
+  } finally {
+    setup.dispose()
+  }
 })
 
 test("uses the configured initial window and retains normal cursor page sizes", async () => {

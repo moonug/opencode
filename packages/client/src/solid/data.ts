@@ -2367,7 +2367,22 @@ export function createData(config: CreateDataInput) {
       },
       vcs: { info: vcs.list, sync: vcs.sync, invalidate: vcs.invalidate },
       usage: { limits: usageLimits.list, sync: usageLimits.sync, invalidate: usageLimits.invalidate },
-      agent: locationResource("agent", (location) => api().agent.list({ location })),
+      agent: locationResource("agent", async (location) => {
+        const response = await api().agent.list({ location })
+        // JSON repeats common permissions per agent; share strings without aliasing mutable rules.
+        const resources = new Map<string, string>()
+        response.data.forEach((agent) =>
+          agent.permissions.forEach((rule) => {
+            const resource = resources.get(rule.resource)
+            if (resource !== undefined) {
+              rule.resource = resource
+              return
+            }
+            resources.set(rule.resource, rule.resource)
+          }),
+        )
+        return response
+      }),
       command: locationResource("command", (location) => api().command.list({ location })),
       config: locationResource("config", async (location) => ({
         location: { directory: location.directory },

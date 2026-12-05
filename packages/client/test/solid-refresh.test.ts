@@ -241,7 +241,7 @@ test("invalidations that land before a queued reload starts are absorbed by it",
     await first
     await Promise.resolve()
     expect(pending).toHaveLength(2)
-    pending[1].resolve(Response.json({ location, data: [{ name: "reviewer" }] }))
+    pending[1].resolve(Response.json({ location, data: [{ name: "reviewer", permissions: [] }] }))
     await Promise.all([second, third])
     expect(pending).toHaveLength(2)
     await setup.data.location.agent.sync()
@@ -412,3 +412,4 @@ test("delayed metadata and family reads do not resurrect sessions deleted while 
     setup.dispose()
   }
 })
+
