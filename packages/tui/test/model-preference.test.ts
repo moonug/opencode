@@ -68,3 +68,79 @@ test("cycles speeds from slowest to fastest through the standard speed", () => {
   // A speed the model no longer has restarts from the slowest.
   expect(cycleModelSpeed("gone", speeds)).toBe("flex")
 })
+
+test("repairs agent preferences without discarding unknown V1 fields", () => {
+  const build = { providerID: "provider", modelID: "org/model", future: { keep: true } }
+  expect(
+    decodeModelPreference({
+      agents: {
+        build,
+        plan: null,
+        empty: { providerID: "", modelID: "model" },
+        missing: { providerID: "provider" },
+      },
+      variant: { "build/provider/org/model": "default", "provider/org/model": "high" },
+      future: ["keep"],
+    }),
+  ).toEqual({
+    agents: { build },
+    recent: [],
+    favorite: [],
+    variant: { "build/provider/org/model": "default", "provider/org/model": "high" },
+    speed: {},
+    future: ["keep"],
+  })
+})
+
+test.each([false, true])("concurrent repositories preserve old preferences and agent choices (V1=%s)", async (v1) => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "model.json")
+  const first = { providerID: "provider", modelID: "org/first" }
+  const second = { providerID: "provider", modelID: "second" }
+  await Bun.write(
+    file,
+    JSON.stringify({
+      ...(v1 ? { agents: { build: { ...first, future: "keep" } } } : {}),
+      recent: [first],
+      favorite: [first],
+      variant: { "provider/org/first": "high" },
+      future: { keep: true },
+    }),
+  )
+  const left = createModelPreferenceRepository(file)
+  const right = createModelPreferenceRepository(file)
+  expect(await left.resolveVariant(first, "build")).toBe("high")
+  await Promise.all([
+    left.saveAgent("build", second),
+    right.saveAgent("plan", first),
+    left.saveVariant(first, "low", "build"),
+    right.saveVariant(first, undefined, "plan"),
+    left.saveVariant(second, "high", "build"),
+    right.addRecent(second),
+    right.setFavorite(second, true),
+  ])
+
+  const restarted = createModelPreferenceRepository(file)
+  expect(await restarted.load()).toEqual({
+    agents: { build: { ...second, ...(v1 ? { future: "keep" } : {}) }, plan: first },
+    recent: [second, first],
+    favorite: [second, first],
+    variant: {
+      "provider/org/first": "high",
+      "build/provider/org/first": "low",
+      "plan/provider/org/first": "default",
+      "build/provider/second": "high",
+    },
+    speed: {},
+  })
+  expect((await Bun.file(file).json()).future).toEqual({ keep: true })
+  expect(await restarted.resolveVariant(first, "build")).toBe("low")
+  expect(await restarted.resolveVariant(first, "plan")).toBeUndefined()
+  expect(await restarted.resolveVariant(second, "build")).toBe("high")
+  expect(await restarted.resolveVariant(second, "plan")).toBeUndefined()
+  expect(await restarted.resolveVariant(first)).toBe("high")
+  expect(await restarted.resolveVariant(first, "unset")).toBe("high")
+  await restarted.saveVariant(first, "low")
+  expect(await restarted.resolveVariant(first)).toBe("low")
+  expect(await restarted.resolveVariant(first, "plan")).toBeUndefined()
+})

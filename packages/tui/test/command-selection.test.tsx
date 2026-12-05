@@ -53,6 +53,8 @@ test("custom commands commit the captured agent, model and variant before execut
       if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
       if (/^\/api\/session\/[^/]+\/(message|inbox|permission)$/.test(url.pathname))
         return json({ data: [], cursor: {} })
+      if (request.method === "POST" && /^\/api\/experimental\/session\/[^/]+\/agent\/[^/]+\/model$/.test(url.pathname))
+        return new Response(null, { status: 204 })
       const type = url.pathname.match(/^\/api\/session\/[^/]+\/(agent|model|command)$/)?.[1]
       if (!type) return
       mutations.push({ type, body: await request.json() })

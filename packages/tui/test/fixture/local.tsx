@@ -1,6 +1,7 @@
 import { testRender } from "@opentui/solid"
 import type { AgentInfo, ModelInfo, SessionInfo } from "@opencode/client"
 import path from "node:path"
+import { onMount } from "solid-js"
 import { ConfigProvider } from "../../src/config"
 import { ArgsProvider, type Args } from "../../src/context/args"
 import { ClientProvider } from "../../src/context/client"
@@ -25,18 +26,24 @@ export async function renderLocal(
     agents?: AgentInfo[]
     sessions?: SessionInfo[]
     preferences?: Partial<ModelPreference>
+    state?: string
     args?: Args
     config?: Parameters<typeof createTuiResolvedConfig>[0]
     fetch?: FetchHandler
+    waitForReady?: boolean
+    onMount?: (local: ReturnType<typeof useLocal>) => void
   } = {},
 ) {
-  const temporary = await tmpdir()
-  await Bun.write(path.join(temporary.path, "model.json"), JSON.stringify(input.preferences ?? {}))
+  const temporary = input.state ? undefined : await tmpdir()
+  const state = input.state ?? temporary!.path
+  if (input.preferences || !input.state)
+    await Bun.write(path.join(state, "model.json"), JSON.stringify(input.preferences ?? {}))
   const events = createEventStream()
   const calls = createFetch(async (url, request) => {
     const response = await input.fetch?.(url, request)
     if (response) return response
     const location = { directory: url.searchParams.get("location[directory]") ?? directory }
+    if (url.pathname === "/api/location") return json({ ...location, project: { id: location.directory, ...location } })
     if (url.pathname === "/api/agent") return json({ location, data: input.agents ?? [agent("build")] })
     if (url.pathname === "/api/model") return json({ location, data: input.models ?? [model("first")] })
     const session = input.sessions?.find((session) => url.pathname === `/api/session/${session.id}`)
@@ -54,12 +61,13 @@ export async function renderLocal(
     data = useData()
     location = useLocation()
     dialog = useDialog()
+    onMount(() => input.onMount?.(local))
     return <box />
   }
 
   const setup = await testRender(
     () => (
-      <TestTuiContexts paths={{ state: temporary.path }}>
+      <TestTuiContexts paths={{ state }}>
         <ArgsProvider {...input.args}>
           <ConfigProvider config={createTuiResolvedConfig(input.config)}>
             <Keymap.Provider>
@@ -89,8 +97,11 @@ export async function renderLocal(
     ),
     { width: 100, height: 30, kittyKeyboard: true },
   )
-  await waitForModel(() => local !== undefined && local.model.ready)
-  await data.location.sync()
+  await waitForModel(() => local !== undefined)
+  if (input.waitForReady !== false) {
+    await waitForModel(() => local.model.ready)
+    await data.location.sync()
+  }
   return {
     ...setup,
     local,
@@ -99,17 +110,17 @@ export async function renderLocal(
     location,
     dialog,
     events,
-    state: temporary.path,
+    state,
     async [Symbol.asyncDispose]() {
       setup.renderer.destroy()
-      await temporary[Symbol.asyncDispose]()
+      await temporary?.[Symbol.asyncDispose]()
     },
   }
 }
 
-async function waitForModel(ready: () => boolean) {
+export async function waitForModel(ready: () => boolean | Promise<boolean>) {
   const started = Date.now()
-  while (!ready()) {
+  while (!(await ready())) {
     if (Date.now() - started > 2_000) throw new Error("Timed out waiting for local model data")
     await Bun.sleep(10)
   }
