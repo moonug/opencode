@@ -116,6 +116,64 @@ const failed = (plugins: Plugin.Interface) =>
   )
 
 describe("PluginSupervisor reload", () => {
+  it.live("reloads a switched plugin symlink without admitting entrypoints outside its directory", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const root = path.join(directory.path, "external")
+      const current = path.join(root, "current")
+      const escape = path.join(root, "escape")
+      yield* Effect.promise(async () => {
+        await Bun.write(path.join(root, "old/index.ts"), greeter("greet-v1"))
+        await Bun.write(path.join(root, "new/index.ts"), greeter("greet-v2"))
+        await Bun.write(path.join(root, "outside/index.ts"), greeter("greet-outside"))
+        await Bun.write(
+          path.join(escape, "package.json"),
+          JSON.stringify({ name: "fixture-escape", exports: { ".": "./src/index.ts" } }),
+        )
+        await fs.symlink(path.join(root, "old"), current, "junction")
+        await fs.symlink(path.join(root, "outside"), path.join(escape, "src"), "junction")
+        await Bun.write(
+          path.join(directory.path, ".opencode/opencode.json"),
+          JSON.stringify({ plugins: [current, escape] }),
+        )
+      })
+      const watcher = yield* Watcher.Test
+      const locations = yield* LocationServiceMap.Service
+      yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        const commands = yield* Command.Service
+        yield* plugins.awaitActivation
+        expect(yield* commands.get("greet-v1")).toBeDefined()
+        expect(yield* commands.get("greet-outside")).toBeUndefined()
+        expect(
+          (yield* plugins.list()).flatMap((plugin) => (plugin.source.type === "local" ? [plugin.source.path] : [])),
+        ).toEqual([current])
+
+        yield* Effect.promise(async () => {
+          await fs.rm(current)
+          await fs.symlink(path.join(root, "new"), current, "junction")
+        })
+        yield* watcher.emit({ path: current, type: "update" })
+        yield* commands.get("greet-v2").pipe(
+          Effect.flatMap((command) => (command ? Effect.void : Effect.fail("activation pending"))),
+          Effect.retry({ schedule: Schedule.spaced("10 millis") }),
+          Effect.timeout("10 seconds"),
+        )
+        expect(yield* commands.get("greet-v1")).toBeUndefined()
+        expect(yield* commands.get("greet-outside")).toBeUndefined()
+        expect(
+          (yield* plugins.list()).flatMap((plugin) => (plugin.source.type === "local" ? [plugin.source.path] : [])),
+        ).toEqual([current])
+        expect((yield* plugins.list()).find((plugin) => plugin.id === "greeter")).toMatchObject({
+          source: { type: "local", path: current },
+          state: { status: "active" },
+        })
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+      )
+    }),
+  )
   ;(
     [
       { name: "on a helper-only save", helper: "nested/helper.ts", touchEntry: false },

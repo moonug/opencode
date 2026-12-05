@@ -1,6 +1,6 @@
 export * as Host from "./host.js"
 
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync } from "node:fs"
 import path from "node:path"
 import { Option, Schema } from "effect"
 import { importModule, resolveModule } from "@opencode/util/runtime-import"
@@ -23,11 +23,15 @@ export interface Entrypoints {
 }
 
 export function resolve(input: Target): Entrypoints {
+  // A switched release symlink must not reuse the runtime's cached entrypoints from the previous directory.
+  const directory = existsSync(input.directory) ? realpathSync.native(input.directory) : input.directory
   // A local directory whose package.json names the package and maps `exports` resolves through them, like the
   // published package; without them it uses the conventional file names at its root.
-  const manifest = input.name ? undefined : packageManifest(input.directory)
-  const target =
-    typeof manifest?.name === "string" && manifest.exports !== undefined ? { ...input, name: manifest.name } : input
+  const manifest = input.name ? undefined : packageManifest(directory)
+  const target = {
+    directory,
+    name: typeof manifest?.name === "string" && manifest.exports !== undefined ? manifest.name : input.name,
+  }
   const entry = (subpaths: readonly string[]) => {
     for (const subpath of subpaths) {
       const specifier = target.name

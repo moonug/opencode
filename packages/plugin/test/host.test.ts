@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
@@ -27,6 +27,59 @@ async function fixture(files: Record<string, string>, installed = false) {
 }
 
 describe("Host.resolve", () => {
+  for (const mode of ["conventional", "local exports", "installed exports"]) {
+    it(`resolves current entrypoints after a directory symlink changes: ${mode}`, async () => {
+      const files = {
+        "index.ts": source,
+        "tui.tsx": source,
+        "rpc.ts": source,
+        "gui-experimental.cjs": source,
+        ...(mode === "conventional"
+          ? {}
+          : {
+              "package.json": JSON.stringify({
+                name,
+                exports: {
+                  ".": "./index.ts",
+                  "./tui": "./tui.tsx",
+                  "./rpc": "./rpc.ts",
+                  "./gui-experimental": "./gui-experimental.cjs",
+                },
+              }),
+            }),
+      }
+      await using plugin = await fixture(
+        Object.fromEntries(
+          ["old", "new"].flatMap((version) =>
+            Object.entries(files).map(([file, text]) => [`${version}/${file}`, text]),
+          ),
+        ),
+      )
+      const directory = path.join(plugin.target.directory, "current")
+      const target = { directory, ...(mode === "installed exports" ? { name } : {}) }
+      for (const version of ["old", "new"]) {
+        if (version === "new") await rm(directory)
+        await symlink(path.join(plugin.target.directory, version), directory, "junction")
+        assert.deepEqual(Host.resolve(target), {
+          server: plugin.url(`${version}/index.ts`),
+          tui: plugin.url(`${version}/tui.tsx`),
+          rpc: plugin.url(`${version}/rpc.ts`),
+          gui: plugin.url(`${version}/gui-experimental.cjs`),
+        })
+      }
+    })
+  }
+
+  it("returns no entrypoints for a missing directory", async () => {
+    await using plugin = await fixture({})
+    assert.deepEqual(Host.resolve({ directory: path.join(plugin.target.directory, "missing") }), {
+      server: undefined,
+      tui: undefined,
+      rpc: undefined,
+      gui: undefined,
+    })
+  })
+
   it("resolves conventional entrypoints without package.json", async () => {
     await using plugin = await fixture({ "index.ts": source, "tui.tsx": source, "rpc.ts": source })
     assert.deepEqual(Host.resolve(plugin.target), {
