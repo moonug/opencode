@@ -63,6 +63,7 @@ const session = (
   revert: null,
   permission: null,
   agent: null,
+  agent_models: null,
   model: null,
   time_created: 1,
   time_updated: 2,

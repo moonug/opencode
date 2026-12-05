@@ -346,6 +346,7 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`summary_deletions\` integer,
           \`summary_files\` integer,
           \`summary_diffs\` text,
+          \`agent_models\` text,
           \`metadata\` text,
           \`cost\` real DEFAULT 0 NOT NULL,
           \`tokens_input\` integer DEFAULT 0 NOT NULL,

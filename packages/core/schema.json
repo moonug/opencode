@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "3b653a9e-f5c3-4474-ac7e-ee3541c66bec",
-  "prevIds": ["e91c71cd-718f-4ab8-b3d9-8ff190e66ec0"],
+  "id": "4e307764-2100-4e34-8b1e-cfdbdbb4feab",
+  "prevIds": ["3b653a9e-f5c3-4474-ac7e-ee3541c66bec"],
   "ddl": [
     {
       "name": "account_state",
@@ -2235,6 +2235,16 @@
       "default": null,
       "generated": null,
       "name": "summary_diffs",
+      "entityType": "columns",
+      "table": "session_v2"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "agent_models",
       "entityType": "columns",
       "table": "session_v2"
     },
