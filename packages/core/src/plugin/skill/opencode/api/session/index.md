@@ -27,6 +27,7 @@ Body:
 - `title?: string`
 - `agent?: string`
 - `model?: Model.Ref`
+- `experimental?: Session.Experimental`
 - `location?: Location.PublicRef` Defaults to the server's working directory. Ignored when parentID is set.
 - `metadata?: Record<string, unknown>` Opaque to OpenCode. Child sessions inherit the parent's metadata unless you pass your own.
 - `permissions?: Permission.Ruleset` Applied on top of the agent's rules. Child sessions inherit the parent's rules unless you pass your own.
@@ -57,5 +58,7 @@ Returns: nothing
 - `Model.Ref`: `{ id: string; providerID: string; variant?: string }`
 - `Permission.Rule`: `{ action: string; resource: string; effect: "allow" | "deny" | "ask" }`
 - `Permission.Ruleset`: `Permission.Rule[]`
-- `Session.Info`: `{ id, parentID, fork, projectID, agent, model, cost, tokens, outcome, time, title, subpath, metadata, permissions, revert, location }`
+- `Session.AgentModelSelection`: `{ model: Model.Ref; pinned?: boolean }`
+- `Session.Experimental`: `{ agentModels?: Record<string, Session.AgentModelSelection> }`
+- `Session.Info`: `{ id, parentID, fork, projectID, agent, model, cost, tokens, outcome, time, title, subpath, experimental, metadata, permissions, revert, location }`
 - `SessionsResponse`: `{ data: Session.Info[]; cursor: { previous, next } }`

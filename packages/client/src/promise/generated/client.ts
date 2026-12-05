@@ -91,6 +91,8 @@ import type {
   ExperimentalSessionImportOutput,
   ExperimentalSessionExportInput,
   ExperimentalSessionExportOutput,
+  ExperimentalSessionAgentModelSelectInput,
+  ExperimentalSessionAgentModelSelectOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
@@ -711,6 +713,7 @@ export function make(options: ClientOptions) {
               title: input?.["title"],
               agent: input?.["agent"],
               model: input?.["model"],
+              experimental: input?.["experimental"],
               location: input?.["location"],
               metadata: input?.["metadata"],
               permissions: input?.["permissions"],
@@ -1174,6 +1177,20 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        agentModel: {
+          select: (input: ExperimentalSessionAgentModelSelectInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalSessionAgentModelSelectOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/agent/${encodeURIComponent(input.agentID)}/model`,
+                body: { model: input["model"], pinned: input["pinned"] },
+                successStatus: 204,
+                declaredStatuses: [400, 401, 404],
+                empty: true,
+              },
+              requestOptions,
+            ),
+        },
         skill: (input: ExperimentalSessionSkillInput, requestOptions?: RequestOptions) =>
           request<ExperimentalSessionSkillOutput>(
             {
