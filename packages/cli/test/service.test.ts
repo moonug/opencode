@@ -228,10 +228,25 @@ test("service config manages environment variables", async () => {
 
 test("saved service environment cannot move the registration's state directory", async () => {
   expect(ServiceConfig.processEnv(undefined)).toBeUndefined()
-  expect(ServiceConfig.processEnv({ XDG_STATE_HOME: "/custom/state", XDG_DATA_HOME: "/custom/data", A: "1" })).toEqual({
+  const env = {
+    XDG_STATE_HOME: "/custom/state",
+    OPENCODE_STATE_DIR: "/custom/final-state",
     XDG_DATA_HOME: "/custom/data",
+    OPENCODE_DATA_DIR: "/custom/final-data",
+    OPENCODE_CACHE_DIR: "/custom/final-cache",
+    OPENCODE_CONFIG_DIR: "/custom/config",
+    A: "1",
+  }
+  expect(ServiceConfig.processEnv(env)).toEqual({
+    XDG_DATA_HOME: env.XDG_DATA_HOME,
+    OPENCODE_DATA_DIR: env.OPENCODE_DATA_DIR,
+    OPENCODE_CACHE_DIR: env.OPENCODE_CACHE_DIR,
+    OPENCODE_CONFIG_DIR: env.OPENCODE_CONFIG_DIR,
     A: "1",
   })
+  expect(env.OPENCODE_STATE_DIR).toBe("/custom/final-state")
+  expect(ServiceConfig.processEnv({ OPENCODE_STATE_DIR: "/custom/final-state" })).toEqual({})
+  expect(ServiceConfig.processEnv({ XDG_STATE_HOME: "", OPENCODE_STATE_DIR: "" })).toEqual({})
 
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-env-state-"))
   const layer = Global.layerWith({ config: path.join(root, "config"), state: path.join(root, "state") })
@@ -239,7 +254,13 @@ test("saved service environment cannot move the registration's state directory",
     await fs.mkdir(path.join(root, "config"), { recursive: true })
     await Bun.write(
       path.join(root, "config", ServiceConfig.filename()),
-      JSON.stringify({ env: { XDG_STATE_HOME: path.join(root, "elsewhere"), A: "1" } }),
+      JSON.stringify({
+        env: {
+          XDG_STATE_HOME: path.join(root, "elsewhere"),
+          OPENCODE_STATE_DIR: path.join(root, "elsewhere-final"),
+          A: "1",
+        },
+      }),
     )
     const options = await Effect.runPromise(
       ServiceConfig.options().pipe(Effect.provide(layer), Effect.provide(NodeFileSystem.layer)),
@@ -491,14 +512,29 @@ test("concurrent service processes elect one server", async () => {
   }
 }, 120_000)
 
-test("configured managed service port overrides the channel default", async () => {
+test("dedicated paths keep managed registration and discovery together with a configured port", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-port-"))
   const port = await availablePort()
-  const env = serviceEnv(root)
-  const registration = path.join(root, "state", "opencode", "service-local.json")
+  const env = {
+    ...serviceEnv(root),
+    OPENCODE_DATA_DIR: path.join(root, "v2", "data"),
+    OPENCODE_CACHE_DIR: path.join(root, "v2", "cache"),
+    OPENCODE_STATE_DIR: path.join(root, "v2", "state"),
+  }
+  const registration = path.join(env.OPENCODE_STATE_DIR, "service-local.json")
   const config = path.join(root, "config", "opencode", "service-local.json")
   await fs.mkdir(path.join(root, "config", "opencode"), { recursive: true })
-  await fs.writeFile(config, JSON.stringify({ port, password: "" }))
+  await fs.writeFile(
+    config,
+    JSON.stringify({
+      port,
+      password: "",
+      env: {
+        XDG_STATE_HOME: path.join(root, "saved-xdg-state"),
+        OPENCODE_STATE_DIR: path.join(root, "saved-state"),
+      },
+    }),
+  )
   const owner = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
     env,
     stderr: "pipe",
@@ -509,6 +545,17 @@ test("configured managed service port overrides the channel default", async () =
     expect(new URL(info.url).port).toBe(String(port))
     expect(info.password).not.toBe("")
     expect((await Bun.file(config).json()).password).toBe(info.password)
+    const endpoint = await Effect.runPromise(
+      Service.discover({ file: registration }).pipe(
+        Effect.filterOrFail((value) => value !== undefined),
+        Effect.retry({ times: 400, schedule: Schedule.spaced("50 millis") }),
+        Effect.provide(NodeFileSystem.layer),
+      ),
+    )
+    expect(endpoint.url).toBe(info.url)
+    for (const directory of ["data", "cache", "state", "saved-xdg-state", "saved-state"]) {
+      await expect(fs.access(path.join(root, directory))).rejects.toMatchObject({ code: "ENOENT" })
+    }
     await Effect.runPromise(Service.stop({ file: registration }).pipe(Effect.provide(NodeFileSystem.layer)))
     await owner.exited
   } finally {
@@ -882,6 +929,10 @@ function serviceEnv(root: string) {
     ...process.env,
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: transpilerCache,
     HOME: root,
+    USERPROFILE: root,
+    OPENCODE_DATA_DIR: undefined,
+    OPENCODE_STATE_DIR: undefined,
+    OPENCODE_CACHE_DIR: undefined,
     OPENCODE_CONFIG_DIR: undefined,
     OPENCODE_DB: path.join(root, "opencode.db"),
     OPENCODE_TEST_HOME: root,
