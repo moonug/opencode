@@ -35,6 +35,7 @@ import {
 import { Prompt, type PromptRef } from "../../component/prompt"
 import {
   mediaHashFromUri,
+  isSessionNotFoundError,
   type PromptAttachment,
   type SessionMessageInfo,
   type SessionMessageAssistant,
@@ -120,6 +121,7 @@ import { findMessageBoundary, messageNavigationSlack } from "./message-navigatio
 import { stringWidth } from "../../util/string-width"
 import { useArgs } from "../../context/args"
 import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
+import { retry } from "@opencode/util/retry"
 import { SessionTurn } from "@opencode/util/session-turn"
 import { TextBoundary } from "@opencode/util/text-boundary"
 import { useSessionTabs, type ScrollAnchor } from "../../context/session-tabs"
@@ -345,35 +347,39 @@ export function Session(props: {
 
   createEffect(() => {
     if (client.connection.status() !== "connected") return
+    let active = true
+    onCleanup(() => {
+      active = false
+    })
     setSynced(false)
     const sessionID = route.sessionID
     void (async () => {
-      await Promise.all([
-        data.session.sync(sessionID, { children: true }),
-        data.session.permission.sync(sessionID).catch(() => undefined),
-        data.session.form.sync(sessionID).catch(() => undefined),
-      ])
+      await retry(
+        async () => {
+          if (!active) return
+          await Promise.all([
+            data.session.sync(sessionID, { children: true }),
+            data.session.permission.sync(sessionID).catch(() => undefined),
+            data.session.form.sync(sessionID).catch(() => undefined),
+          ])
+        },
+        { retryIf: (error) => active && !(isSessionNotFoundError(error) && error.sessionID === sessionID) },
+      )
+      if (!active) return
       const info = data.session.get(sessionID)
-      if (!info) {
-        toast.show({
-          message: `Session not found: ${sessionID}`,
-          variant: "error",
-          duration: 5000,
-        })
-        sessionTabs.enabled() ? sessionTabs.close(sessionID) : navigate({ type: "home" })
-        return
-      }
+      if (!info) throw new Error(`Session not found: ${sessionID}`)
       editor.reconnect(info.location.directory)
       void data.job.sync(data.session.root(sessionID)).catch(() => undefined)
       setSynced(true)
     })().catch((error) => {
-      if (route.sessionID !== sessionID) return
+      if (!active) return
       toast.show({
         message: errorMessage(error),
         variant: "error",
         duration: 5000,
       })
-      sessionTabs.enabled() ? sessionTabs.close(sessionID) : navigate({ type: "home" })
+      if (isSessionNotFoundError(error) && error.sessionID === sessionID)
+        sessionTabs.enabled() ? sessionTabs.close(sessionID) : navigate({ type: "home" })
     })
   })
 
