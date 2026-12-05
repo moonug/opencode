@@ -256,5 +256,6 @@ export type SessionDomain = Pick<
   | "context"
 > &
   Pick<ExperimentalSessionApi, "wait" | "instructions"> & {
+    readonly agentModel: Pick<ExperimentalSessionApi["agentModel"], "select">
     readonly hook: ModelHooks<SessionHooks>
   }

@@ -581,6 +581,7 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
           title: input?.title,
           agent: input?.agent,
           model: input?.model,
+          experimental: input?.experimental,
           metadata: input?.metadata,
           permissions: input?.permissions,
           ...(input?.parentID === undefined
@@ -595,6 +596,7 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
       remove: (input) => sessions.remove(input.sessionID),
       switchAgent: sessions.switchAgent,
       switchModel: sessions.switchModel,
+      agentModel: { select: sessions.selectAgentModel },
       prompt: sessions.prompt,
       generate: sessions.generate,
       command: (input) => sessions.command({ ...input, command: input.name }),

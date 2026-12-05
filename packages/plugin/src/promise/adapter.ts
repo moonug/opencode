@@ -680,6 +680,12 @@ export function fromPromise(plugin: Plugin) {
             remove: adaptApiMethod(SessionEndpoints["session.remove"], host.session.remove),
             switchAgent: adaptApiMethod(SessionEndpoints["session.switchAgent"], host.session.switchAgent),
             switchModel: adaptApiMethod(SessionEndpoints["session.switchModel"], host.session.switchModel),
+            agentModel: {
+              select: adaptApiMethod(
+                SessionEndpoints["session.agentModel.select"],
+                host.session.agentModel.select,
+              ),
+            },
             prompt: adaptApiMethod(SessionEndpoints["session.prompt"], host.session.prompt),
             generate: adaptApiMethod(SessionEndpoints["session.generate"], host.session.generate),
             command: adaptApiMethod(SessionEndpoints["session.command"], host.session.command),

@@ -189,6 +189,9 @@ export function host(overrides: Overrides = {}): Plugin.Context {
       remove: overrides.session?.remove ?? (() => Effect.die("unused session.remove")),
       switchAgent: overrides.session?.switchAgent ?? (() => Effect.die("unused session.switchAgent")),
       switchModel: overrides.session?.switchModel ?? (() => Effect.die("unused session.switchModel")),
+      agentModel: overrides.session?.agentModel ?? {
+        select: () => Effect.die("unused session.agentModel.select"),
+      },
       prompt: overrides.session?.prompt ?? (() => Effect.die("unused session.prompt")),
       generate: overrides.session?.generate ?? (() => Effect.die("unused session.generate")),
       command: overrides.session?.command ?? (() => Effect.die("unused session.command")),
