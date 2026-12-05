@@ -2,7 +2,11 @@ import { expect, test } from "bun:test"
 import { createAppFixture } from "./fixture/app"
 import { json } from "./fixture/tui-client"
 
-type SessionInput = { id?: string; location?: { directory: string } }
+type SessionInput = {
+  id?: string
+  location?: { directory: string }
+  experimental?: { agentModels?: Record<string, { model: { providerID: string; id: string; variant?: string } }> }
+}
 
 const location = {
   directory: "/tmp/opencode/packages/tui",
@@ -30,7 +34,12 @@ async function launch(options: { failCreates?: number } = {}) {
     config: { animations: false, keybinds: { "session.new": "f6" } },
     fetch: async (url, request) => {
       if (url.pathname === "/api/agent")
-        return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
+        return json({ location, data: [
+          { id: "plan", mode: "primary", hidden: false, model: { providerID: "demo", id: "model" }, permissions: [] },
+          { id: "build", mode: "primary", hidden: false, permissions: [] },
+          { id: "hidden", mode: "primary", hidden: true, model: { providerID: "demo", id: "model" }, permissions: [] },
+          { id: "worker", mode: "subagent", hidden: false, model: { providerID: "demo", id: "model" }, permissions: [] },
+        ] })
       if (url.pathname === "/api/provider") return json({ location, data: [{ id: "demo", name: "Demo" }] })
       if (url.pathname === "/api/model")
         return json({ location, data: [{ id: "model", providerID: "demo", name: "Demo Model", variants: [] }] })
@@ -73,6 +82,10 @@ test("the first new session uses the launch session ID and later ones mint their
   await setup.waitForFrame(() => run.prompts.length === 1)
   expect(run.prompts[0]).toBe("ses_chosen")
   expect(run.created.map((item) => item.id)).toEqual(["ses_chosen"])
+  expect(run.created[0]?.experimental?.agentModels).toEqual({
+    plan: { model: { providerID: "demo", id: "model" } },
+    build: { model: { providerID: "demo", id: "model" } },
+  })
 
   setup.mockInput.pressKey("F6")
   await setup.renderOnce()
