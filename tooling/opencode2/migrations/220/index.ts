@@ -6,13 +6,14 @@ import { isDeepStrictEqual } from "node:util"
 import { assertCurrentPlugins } from "../../lib/checks"
 import { runMigrationCommand } from "../../lib/cli"
 import { app, config, releaseAt, state } from "../../lib/paths"
+import { source } from "../../lib/source"
 
 export { app }
 import type { Migration } from "../../lib/types"
 
 export const version = "2.2.0+moonug.plugins.1"
 export const upstream = "1097e2668b1e08ad63bdf0b1c4860b9bc01e420c"
-export const host = path.resolve(import.meta.dir, "../../../../../opencode-v220-output")
+export const host = () => source("220")
 export const pluginPaths = [
   "planning",
   "ponytail/package/.opencode/plugins",

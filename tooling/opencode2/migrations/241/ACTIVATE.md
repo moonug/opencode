@@ -36,7 +36,7 @@ pgrep -fl 'opencode2/current/host/bin/opencode' || echo "все остановл
 
 ```sh
 cd ~/projects/opencode/tooling/opencode2
-export PATH="$HOME/projects/opencode-v214-output/.cache/interactive-plugins-1/runtime:$PATH"
+export PATH="$OPENCODE2_SOURCE_214/.cache/interactive-plugins-1/runtime:$PATH"
 bun main.ts --activate
 ```
 
@@ -108,7 +108,7 @@ managed-порт (local-канал, 49375) и ломает старт новых
 
 ```sh
 cd ~/projects/opencode/tooling/opencode2
-export PATH="$HOME/projects/opencode-v214-output/.cache/interactive-plugins-1/runtime:$PATH"
+export PATH="$OPENCODE2_SOURCE_214/.cache/interactive-plugins-1/runtime:$PATH"
 bun main.ts --rollback
 ```
 

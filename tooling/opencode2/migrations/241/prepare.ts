@@ -3,9 +3,10 @@ import { chmod, cp, mkdir, readFile, realpath, writeFile } from "node:fs/promise
 import { homedir } from "node:os"
 import path from "node:path"
 import { inventory } from "../../lib/inventory"
+import { source } from "../../lib/source"
 
 process.umask(0o077)
-const host = path.resolve(import.meta.dir, "../../../../../opencode-v241-output")
+const host = source("241")
 const directory = path.join(host, ".cache/upgrade-241")
 const current = await realpath(path.join(homedir(), ".local/share/opencode2/current"))
 assert.equal(current, path.join(homedir(), ".local/share/opencode2/releases/2.2.1+moonug.effect-stack.1"))

@@ -7,7 +7,7 @@ Recorded upgrade steps for the local opencode2 installation. Shared primitives l
 - `main.ts` - reads the installed state and dispatches one recorded step.
 - `lib/` - inventory, fingerprints, operation journal, pair switch/restore, the replay flow and the per-step CLI.
 - `migrations/220|221|241/` - step descriptors, `prepare.ts`, `check.ts`, the 2.4.1 runbook and plugin patch. Every step also runs standalone: `bun migrations/241/index.ts --stage`.
-- `install/` - historical installer for the 2.1.4 base release, pinned to its own build checkout and tsconfig.
+- `install/launcher.sh` - the shell launcher fixture checked by the step 221 test.
 
 ## State model
 
@@ -39,12 +39,21 @@ The jump between the two 2.2.1 releases covers local re-seals (`plugins.2` throu
 
 ## Prepare and verify
 
+The tooling never points at a checkout on its own. Set `OPENCODE2_SOURCE_<id>` to the sources the release was built from:
+
+| Variable | Used by |
+| --- | --- |
+| `OPENCODE2_SOURCE_214` | step 220 prepare and the 2.4.1 runbook |
+| `OPENCODE2_SOURCE_220` | step 220 build checkout |
+| `OPENCODE2_SOURCE_221` | step 221 build checkout |
+| `OPENCODE2_SOURCE_241` | step 241 build checkout, and the client used by the 220/221/241 checks |
+
 Each step expects artifacts in its build checkout before `--stage`:
 
 - `<host>/.cache/upgrade-<id>/baseline.json` and `plugins/`, written by `migrations/<id>/prepare.ts`;
 - `<host>/.cache/upgrade-<id>/build/cli-darwin-arm64`, the compiled host.
 
-`prepare.ts` is manual: it asserts the installed payload, the build checkout HEAD and the baseline database journal. The 2.2.0 checkout no longer exists locally, so step 220 can only be replayed after restoring it.
+`prepare.ts` is manual: it asserts the installed payload, the build checkout HEAD and the baseline database journal. The 2.2.0 checkout no longer exists locally, so step 220 can only be replayed after restoring it. `status` and `--rollback` need no checkout at all.
 
 Every step pins its own `check.ts`. Steps 220 and 241 verify against the 2.4.1 checkout; step 221 uses the 2.4.1 client as well because its original checkout no longer has a working `effect` link. Historical steps cannot be re-run without reconstructing those releases.
 
@@ -52,7 +61,7 @@ Every step pins its own `check.ts`. Steps 220 and 241 verify against the 2.4.1 c
 
 ```sh
 bun test
-../../../opencode-v241-output/node_modules/.bin/tsc -p .
+../../node_modules/.bin/tsc -p .
 ```
 
-The 2.2.0 schema tests are skipped when `opencode-v220-output` is absent. `install/` keeps its own `tsconfig.json` because it is pinned to the 2.1.4 checkout.
+The 2.2.0 schema test is skipped when `OPENCODE2_SOURCE_220` is unset.

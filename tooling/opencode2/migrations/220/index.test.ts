@@ -23,11 +23,13 @@ import { assertClosed, assertIdle, backup, databaseFingerprint, restoreSweep } f
 import { inventory, privateCopy, verifyManifest } from "../../lib/inventory"
 import { beginOperation, coordinator, readOperation, recoverUnswitched } from "../../lib/operation"
 import { app } from "../../lib/paths"
+import { optionalSource } from "../../lib/source"
 import { restorePair, switchPair } from "../../lib/switch"
-import { host, migration, migrations, pluginPaths, upstream, verifyMigration, version } from "./index"
+import { migration, migrations, pluginPaths, upstream, verifyMigration, version } from "./index"
 
 const directories: string[] = []
-const hostAvailable = existsSync(host)
+const host = optionalSource("220")
+const hostAvailable = host !== undefined && existsSync(host)
 
 afterEach(async () => {
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })))
@@ -678,7 +680,7 @@ test.skipIf(!hostAvailable).each(["valid", "wrong-id", "missing-index", "extra-t
     try {
       for (const migration of migrations) {
         const source = await Bun.file(
-          path.join(host, "packages/core/src/database/migration", `${migration.id}.ts`),
+          path.join(host!, "packages/core/src/database/migration", `${migration.id}.ts`),
         ).text()
         const statements = [...source.matchAll(/tx\.run\(`((?:\\[\s\S]|[^`])*)`\)/g)]
         expect(statements.length).toBeGreaterThan(0)

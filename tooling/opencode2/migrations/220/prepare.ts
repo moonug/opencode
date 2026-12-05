@@ -4,9 +4,10 @@ import { homedir } from "node:os"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { inventory } from "../../lib/inventory"
+import { source } from "../../lib/source"
 
 process.umask(0o077)
-const host = path.resolve(import.meta.dir, "../../../../../opencode-v220-output")
+const host = source("220")
 const directory = path.join(host, ".cache/upgrade-220")
 const current = await realpath(path.join(homedir(), ".local/share/opencode2/current"))
 const manifest = JSON.parse(await readFile(path.join(current, "manifest.json"), "utf8"))
@@ -25,7 +26,7 @@ await cp(path.join(current, "plugins"), path.join(directory, "plugins"), {
 for (const file of ["ensemble/package.json", "planning/v2/context.ts", "planning/v2/system-prompt.ts"])
   await chmod(path.join(directory, "plugins", file), 0o600)
 const patch = Bun.spawnSync(["git", "diff", "--binary", "HEAD"], {
-  cwd: path.resolve(host, "../opencode-v214-output"),
+  cwd: source("214"),
   stdout: "pipe",
   stderr: "pipe",
 })

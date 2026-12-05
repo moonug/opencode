@@ -40,8 +40,8 @@ export type Migration = {
   version: string
   /** Required HEAD of the build checkout. */
   upstream: string
-  /** Build checkout prepared by prepare.ts. */
-  host: string
+  /** Resolves the build checkout prepared by prepare.ts. */
+  host: () => string
   pluginPaths: string[]
   expectedPlugins: string[]
   databaseMigrations: Array<{ id: string; sql: string | string[] }>

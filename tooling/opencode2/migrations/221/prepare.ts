@@ -4,10 +4,11 @@ import { constants } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
 import { verifyManifest } from "../../lib/inventory"
+import { source } from "../../lib/source"
 import { migration } from "./index"
 
 process.umask(0o077)
-const host = path.resolve(import.meta.dir, "../../../../../opencode-v221-output")
+const host = source("221")
 const directory = path.join(host, ".cache/upgrade-221")
 const current = await realpath(path.join(homedir(), ".local/share/opencode2/current"))
 assert.equal(current, path.join(homedir(), ".local/share/opencode2/releases/2.2.0+moonug.plugins.1"))

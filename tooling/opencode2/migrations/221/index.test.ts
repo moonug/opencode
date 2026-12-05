@@ -8,11 +8,13 @@ import { hashFile, tree } from "../../lib/fs"
 import { inventory } from "../../lib/inventory"
 import { beginOperation, coordinator, readOperation } from "../../lib/operation"
 import { app } from "../../lib/paths"
+import { optionalSource } from "../../lib/source"
 import { switchPair } from "../../lib/switch"
-import { host, migration, migrations, upstream, verifyMigration, version } from "./index"
+import { migration, migrations, upstream, verifyMigration, version } from "./index"
 import { candidateEnvironment, candidateVersion, profileReply, start, verify } from "./check"
 
 const directories: string[] = []
+const sourceAvailable = optionalSource("241") !== undefined
 const previousVersion = "2.2.0+moonug.plugins.1"
 
 test.each([
@@ -313,12 +315,8 @@ async function fixture() {
   )
   const candidate = path.join(home, "candidate.db")
   await copyFile(database, candidate)
-  const source = await Bun.file(
-    path.join(host, "packages/core/src/database/migration/20261026223005_schedule.ts"),
-  ).text()
-  const statements = [...source.matchAll(/tx\.run\(\s*`((?:\\[\s\S]|[^`])*)`\s*,?\s*\)/g)]
-  expect(statements).toHaveLength(3)
-  for (const statement of statements) execute(candidate, statement[1]!.replace(/\\`/g, "`"))
+  const schedule = migrations.find((item) => item.id === "20261026223005_schedule")!.sql
+  execute(candidate, Array.isArray(schedule) ? schedule.join("\n") : schedule)
   execute(candidate, "INSERT INTO migration VALUES ('20261026223005_schedule',4)")
   const current = path.join(root, "current")
   await symlink(path.relative(root, oldRelease), current)
@@ -542,7 +540,7 @@ test.each(["installed", "missing", "data", "schema"])(
   },
 )
 
-test.each([
+test.skipIf(!sourceAvailable).each([
   ["native", "@opencode/ai/providers/openai", true],
   ["legacy", "@opencode/ai/providers/google-vertex-chat", true],
   ["AI SDK", "@ai-sdk/openai", true],
@@ -581,7 +579,7 @@ test.each([
   30_000,
 )
 
-test("legacy provider field is refused without exposing or rewriting copied settings", async () => {
+test.skipIf(!sourceAvailable)("legacy provider field is refused without exposing or rewriting copied settings", async () => {
   const input = await fixture()
   const script = `import assert from 'node:assert/strict';
     import { assertProviderPackages } from ${JSON.stringify(path.join(import.meta.dir, "index.ts"))};
