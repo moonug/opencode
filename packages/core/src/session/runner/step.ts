@@ -102,6 +102,7 @@ export const make = Effect.gen(function* () {
     })
     const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
     const publisher = createStreamEventPublisher(bus, {
+      complete: input.prepared.complete,
       sessionID: input.sessionID,
       assistantMessageID: input.assistantMessageID,
       agent: input.agent,

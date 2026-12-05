@@ -18,6 +18,7 @@ import type { Tool } from "../../tool.js"
 import { LiveText } from "./live-text.js"
 import { LiveToolMetadata } from "./live-tool-metadata.js"
 import { stringify } from "../../tool/runtime.js"
+import type { SessionModelRequest } from "../model-request.js"
 
 type Input = {
   readonly sessionID: SessionSchema.ID
@@ -28,6 +29,7 @@ type Input = {
   readonly pendingSnapshot?: Effect.Effect<Snapshot.ID | undefined>
   readonly started: number
   readonly assistantMessageID: SessionMessage.ID
+  readonly complete: SessionModelRequest.Prepared["complete"]
 }
 
 const asRecord = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : { value })
@@ -252,17 +254,19 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   const contentFragments = (
     name: string,
     events: typeof SessionEvent.Text | typeof SessionEvent.Reasoning,
+    kind: "text" | "reasoning",
     published?: (value: string) => void,
   ) =>
     fragments(
       name,
       (_id, value, ordinal, native) =>
         Effect.gen(function* () {
+          const text = native === undefined ? yield* input.complete(kind, value) : value
           yield* bus.publish(events.Ended, {
             sessionID: input.sessionID,
             assistantMessageID: yield* currentAssistantMessageID(),
             ordinal,
-            text: value,
+            text,
             native,
           })
         }),
@@ -278,8 +282,10 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         }),
       true,
     )
-  const text = contentFragments("text", SessionEvent.Text, (value) => LiveText.append(assistantMessageID, value))
-  const reasoning = contentFragments("reasoning", SessionEvent.Reasoning)
+  const text = contentFragments("text", SessionEvent.Text, "text", (value) =>
+    LiveText.append(assistantMessageID, value),
+  )
+  const reasoning = contentFragments("reasoning", SessionEvent.Reasoning, "reasoning")
   const toolInput = fragments("tool input", (id, value) =>
     Effect.gen(function* () {
       const tool = tools.get(id)

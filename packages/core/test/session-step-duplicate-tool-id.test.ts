@@ -103,6 +103,7 @@ it.effect("settles a step whose provider repeats a tool call id", () =>
         agent: Agent.defaultID,
         model,
         prepared: {
+          complete: (_type, text) => Effect.succeed(text),
           retry: () => Effect.void,
           request: ai.request({ model: model.model, prompt: "Write two files" }),
           options: {},

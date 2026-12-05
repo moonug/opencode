@@ -150,7 +150,11 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
       input.output === undefined
         ? undefined
         : Message.toolCalls(response.message).find((item) => item.name === OUTPUT_TOOL)
-    return { text: Message.text(response.message), ...(call === undefined ? {} : { output: call.input }), ...usage }
+    return {
+      text: yield* prepared.prepared.complete("text", Message.text(response.message)),
+      ...(call === undefined ? {} : { output: call.input }),
+      ...usage,
+    }
   }).pipe(instances.provide(input.session))
 })
 
