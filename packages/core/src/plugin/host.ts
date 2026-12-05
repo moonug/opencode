@@ -614,6 +614,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
           title: input?.title,
           agent: input?.agent,
           model: input?.model,
+          experimental: input?.experimental,
           metadata: input?.metadata,
           permissions: input?.permissions,
           ...(input?.parentID === undefined
@@ -628,6 +629,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       remove: (input) => sessions.remove(input.sessionID),
       switchAgent: sessions.switchAgent,
       switchModel: sessions.switchModel,
+      agentModel: { select: sessions.selectAgentModel },
       prompt: sessions.prompt,
       generate: sessions.generate,
       command: (input) => sessions.command({ ...input, command: input.name }),
