@@ -3321,6 +3321,49 @@ describe("SessionRunnerLLM", () => {
     expect(userTexts(s.requests[5])).toContain(`Request 0: ${filler}`)
   })
 
+  scenario("preserves masked restored summaries and recent context when a second compaction shrinks", function* (s) {
+    const secret = "COMPACTION-TEST-CANARY"
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "compaction", (event) =>
+      Effect.sync(() => {
+        event.messages = event.messages.map((message) => ({
+          ...message,
+          content: message.content.map((part) =>
+            part.type === "text" ? { ...part, text: part.text.replaceAll(secret, "MASKED") } : part,
+          ),
+        })) as typeof event.messages
+      }),
+    )
+    yield* hooks.register("session", "text.complete", (event) =>
+      Effect.sync(() => {
+        if (event.kind === "compaction") event.text = event.text.replaceAll("MASKED", secret)
+      }),
+    )
+    yield* s.llm.push(TestLLM.text("Earlier answer", "answer"))
+    yield* s.runPrompt(`Earlier question ${secret}`)
+    yield* s.llm.push(TestLLM.text("## Objective\n- MASKED", "first-summary"))
+    const first = yield* s.session.compact({ sessionID })
+    yield* s.resume
+    expect((yield* s.messages).find((message) => message.id === first.id)).toMatchObject({
+      status: "completed",
+      summary: `## Objective\n- ${secret}`,
+    })
+    yield* s.llm.push(TestLLM.text("Latest answer", "latest"))
+    yield* s.runPrompt("Latest question " + "context ".repeat(1_000))
+    s.requests.length = 0
+    yield* s.llm.push(Stream.fail(payloadTooLarge()), TestLLM.text("## Objective\n- MASKED", "second-summary"))
+    const second = yield* s.session.compact({ sessionID })
+    yield* s.resume
+    expect((yield* s.messages).find((message) => message.id === second.id)).toMatchObject({ status: "completed" })
+    expect(s.requests).toHaveLength(2)
+    for (const request of s.requests) {
+      const body = yield* request.model.route.body.from(request)
+      expect(JSON.stringify(body)).not.toContain(secret)
+      expect(JSON.stringify(body)).toContain("MASKED")
+    }
+    expect(s.requests[1].messages[0]).toEqual(s.requests[0].messages[0])
+  })
+
   scenario("resends compaction as text after payload too large, then shrinks later rejections", function* (s) {
     const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
     const filler = "context ".repeat(1_000)
@@ -5576,6 +5619,80 @@ describe("SessionRunnerLLM", () => {
       "session.step.ended.1",
     ])
   })
+
+  for (const count of [1, 3]) {
+    scenario(`isolates nested Promise hook input for ${count} questions`, function* (s) {
+      const hooks = yield* PluginHooks.Service
+      const registry = yield* Tool.Service
+      const input = {
+        questions: Array.from({ length: count }, (_, index) => ({
+          question: `Question ${index}`,
+          options: [{ label: "Original", description: "Original detail" }],
+        })),
+      }
+      const original = structuredClone(input)
+      const executed: unknown[] = []
+      yield* transformTools(
+        registry,
+        {
+          question: {
+            name: "question",
+            description: "Record restored questions",
+            input: Schema.Struct({
+              questions: Schema.Array(
+                Schema.Struct({
+                  question: Schema.String,
+                  options: Schema.Array(Schema.Struct({ label: Schema.String, description: Schema.String })),
+                }),
+              ),
+            }),
+            output: Schema.String,
+            execute: (input) =>
+              Effect.sync(() => {
+                executed.push(input)
+                return { output: "answered" }
+              }),
+          },
+        },
+        { codemode: false },
+      )
+      yield* PluginPromise.fromPromise({
+        id: "nested-input-restoration",
+        async setup(context) {
+          await context.tool.hook("execute.before", (event) => {
+            if (event.tool !== "question") return
+            const value = event.input as typeof input
+            for (const question of value.questions) {
+              question.question += " restored"
+              question.options[0].label = "Restored"
+              question.options[0].description = "Restored detail"
+            }
+          })
+        },
+      }).effect(host({ tool: { ...host().tool, hook: (name, callback) => hooks.register("tool", name, callback) } }))
+      yield* s.admit("Ask questions")
+      yield* s.llm.push(TestLLM.toolCall("question-input", "question", input), TestLLM.stop())
+      yield* s.resume
+      const assistant = requireAssistant(yield* s.context)
+      expect(assistant.content).toMatchObject([Expected.completedTool({ id: "question-input" }, { input: original })])
+      expect(executed).toEqual([
+        {
+          questions: original.questions.map((question) => ({
+            question: `${question.question} restored`,
+            options: [{ label: "Restored", description: "Restored detail" }],
+          })),
+        },
+      ])
+      expect(input).toEqual(original)
+      expect(s.requests).toHaveLength(2)
+      const events = yield* recordedStepSettlementEvents(sessionID, assistant.id)
+      expect(events.filter((event) => event.type === "session.tool.called.1").map((event) => event.data.input)).toEqual(
+        [original],
+      )
+      yield* replaySessionProjection(sessionID)
+      expect(requireAssistant(yield* s.context)).toEqual(assistant)
+    })
+  }
 
   scenario("preserves each parallel Promise hook failure", function* (s) {
     const hooks = yield* PluginHooks.Service

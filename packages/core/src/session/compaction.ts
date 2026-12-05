@@ -505,7 +505,7 @@ export const layer = Layer.effect(
             context.model.limit,
             size && { ...size, estimated: size.estimated + Token.estimate(prompt) },
           )
-          const reply = yield* stream(context, prompted, prepared.options, background)
+          const reply = yield* stream(context, prompted, prepared.options, prepared.complete, background)
           if (filled(reply.text)) return reply
 
           const nudged = fitOutput(
@@ -513,7 +513,7 @@ export const layer = Layer.effect(
             context.model.limit,
             size && { ...size, estimated: size.estimated + Token.estimate(prompt) + Token.estimate(NUDGE) },
           )
-          const retry = yield* stream(context, nudged, prepared.options, background)
+          const retry = yield* stream(context, nudged, prepared.options, prepared.complete, background)
           if (filled(retry.text)) return retry
           return yield* Effect.fail<Failure>({
             error: {
@@ -711,16 +711,11 @@ export const layer = Layer.effect(
     })
 
     /**
-     * History that has to change is sent as text rather than as edited messages: `[previous compaction][transcript]`,
-     * the conversation since that compaction as one text message. A previous summary always stays in front, while
-     * its verbatim recent part becomes the oldest transcript entry; a previous native window stays exactly as the
-     * provider made it. The transcript has no tool definitions, which the summary does not need and which no longer
-     * share a cached prefix, and leaves out reasoning, media, and instruction updates.
+     * Keep the hooked checkpoint whole: rebuilding it from storage would undo masking.
      *
-     * When the whole transcript does not fit, exchanges are shortened oldest first, one level at a time, until it
-     * does (see `flattenMessage` for the levels): every exchange reaches a level before any reaches the next, so
-     * detail is lost from the oldest history first and whole exchanges are omitted only as a last resort. The newest
-     * exchange is never omitted; undefined when the transcript cannot fit even so.
+     * Later history becomes one text message without tool definitions, reasoning, media or instruction updates.
+     * Exchanges are shortened oldest first, one level at a time; whole exchanges are omitted only as a last resort.
+     * The newest exchange is never omitted. An oversized checkpoint can therefore make shrinking impossible.
      */
     const flattenAndDropOldest = (request: LLMRequest, context: SessionContext.Loaded, target: number) => {
       const previous = previousCompaction(context.messages)
@@ -730,36 +725,26 @@ export const layer = Layer.effect(
             (previous !== undefined && message.id === previous.id) ||
             message.content.some((part) => part.type === "compaction"),
         ) + 1
-      const summary = previous !== undefined && !SessionHistory.isNativeCompaction(previous) ? previous : undefined
-      // TODO: Read the previous summary from the hooked request once it no longer merges summary and recent into one
-      // message. Until then it is rebuilt from storage, which drops a compaction hook's edits to that message.
-      const lead = summary
-        ? toLLMMessages([{ ...summary, metadata: { ...summary.metadata, recent: "" } }], context.model.ref)
-        : request.messages.slice(0, end)
-      const recent = summary ? SessionRecentText.kept(summary) : ""
+      const lead = request.messages.slice(0, end)
 
       // A user message and everything after it, up to the next one, is one exchange. Each is rendered at every level
-      // once, so shortening is running arithmetic over these sizes. The previous summary's recent part is already
-      // shortened text: whole until it is omitted.
-      const exchanges = [
-        ...(recent ? [TRANSCRIPT_LEVELS.map((level) => (level === OMITTED ? "" : recent))] : []),
-        ...request.messages
-          .slice(end)
-          .reduce<Message[][]>((groups, message) => {
-            if (message.role === "user" || groups.length === 0) groups.push([message])
-            else groups[groups.length - 1].push(message)
-            return groups
-          }, [])
-          .map((group) =>
-            TRANSCRIPT_LEVELS.map((level) =>
-              group
-                .map((message) => flattenMessage(message, level))
-                .filter(Boolean)
-                .join("\n"),
-            ),
-          )
-          .filter((renders) => renders[0]),
-      ]
+      // once, so shortening is running arithmetic over these sizes.
+      const exchanges = request.messages
+        .slice(end)
+        .reduce<Message[][]>((groups, message) => {
+          if (message.role === "user" || groups.length === 0) groups.push([message])
+          else groups[groups.length - 1].push(message)
+          return groups
+        }, [])
+        .map((group) =>
+          TRANSCRIPT_LEVELS.map((level) =>
+            group
+              .map((message) => flattenMessage(message, level))
+              .filter(Boolean)
+              .join("\n"),
+          ),
+        )
+        .filter((renders) => renders[0])
       if (exchanges.length === 0) return undefined
       const note = (omitted: number) =>
         omitted ? `[${omitted} older ${omitted === 1 ? "exchange" : "exchanges"} omitted]\n\n` : ""
@@ -796,6 +781,7 @@ export const layer = Layer.effect(
       context: SessionContext.Loaded,
       request: LLMRequest,
       options: StreamOptions,
+      complete: SessionModelRequest.Prepared["complete"],
       background?: Background,
     ) => {
       const sessionID = context.session.id
@@ -844,6 +830,7 @@ export const layer = Layer.effect(
             }
           },
         ),
+        Effect.flatMap((result) => complete("text", result.text).pipe(Effect.map((text) => ({ ...result, text })))),
       )
     }
 

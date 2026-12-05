@@ -90,6 +90,20 @@ export interface SessionModelRequest {
   headers: Record<string, string>
 }
 
+/**
+ * Complete model text before persistence or return; native-backed primary fragments and live deltas are excluded.
+ *
+ * Callbacks share a five-second deadline. On timeout, the original provider text is kept and a warning is logged.
+ */
+export interface SessionTextComplete {
+  readonly sessionID: Session.ID
+  readonly agent: Agent.ID
+  readonly model: Model.Ref
+  readonly kind: SessionRequestKind
+  readonly type: "text" | "reasoning"
+  text: string
+}
+
 export interface SessionHttpRequest {
   readonly sessionID: Session.ID
   readonly agent: Agent.ID
@@ -213,6 +227,7 @@ export interface SessionHooks {
   readonly title: SessionTitle
   readonly "experimental.model.resolve": SessionModelResolve
   readonly "model.request": SessionModelRequest
+  readonly "text.complete": SessionTextComplete
   readonly "http.request": SessionHttpRequest
   readonly "http.response": SessionHttpResponse
   readonly "experimental.ws.handshake": SessionWebSocketHandshake

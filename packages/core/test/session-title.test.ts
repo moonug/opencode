@@ -314,6 +314,29 @@ it.effect("runs title hooks instead of context hooks", () =>
   }),
 )
 
+it.effect("completes the title before trimming, selecting a line and truncating", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_complete")
+    yield* insertSession(sessionID)
+    yield* prompt(sessionID, "Title completion")
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "text.complete", (event) =>
+      Effect.sync(() => {
+        expect(event.sessionID).toBe(sessionID)
+        expect(event.kind).toBe("title")
+        expect(event.type).toBe("text")
+        expect(event.text).toBe("Generated Title\n")
+        event.text = `\n  ${"Restored".repeat(20)}\nignored`
+      }),
+    )
+    const title = yield* SessionTitle.Service
+    const store = yield* SessionStore.Service
+    yield* title.generate(sessionID)
+    expect((yield* store.get(sessionID))?.title).toBe("Restored".repeat(20).slice(0, 97) + "...")
+  }),
+)
+
 it.effect("uses a hook-provided title without a model request", () =>
   Effect.gen(function* () {
     yield* enableTitleAgent

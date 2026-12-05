@@ -36,6 +36,7 @@ const capture = (
     readonly interruptProgress?: boolean
     readonly beforeTextDelta?: Effect.Effect<void>
     readonly pendingSnapshot?: Effect.Effect<Snapshot.ID | undefined>
+    readonly complete?: Parameters<typeof createLLMEventPublisher>[1]["complete"]
   },
 ) => {
   const published: Array<{ readonly type: string; readonly data: unknown }> = []
@@ -59,6 +60,7 @@ const capture = (
   return {
     published,
     publisher: createLLMEventPublisher(bus, {
+      complete: options?.complete ?? ((_type, text) => Effect.succeed(text)),
       sessionID,
       agent: Agent.ID.make("build"),
       model: {
@@ -172,6 +174,7 @@ testEffect(
         model: { id: Model.ID.make("test-model"), providerID: Provider.ID.opencode },
         providerMetadataKey: "openai",
         started: 0,
+        complete: (_type, text) => Effect.succeed(text),
       },
     )
     yield* publisher.publish(LLMEvent.toolCall({ ...call, providerExecuted: true }))
@@ -508,6 +511,90 @@ test("authoritative end values replace accumulated deltas in the durable ended e
     text: "Thinking done.",
   })
 })
+
+it.effect("completes unbound text and reasoning but leaves native-backed fragments and deltas unchanged", () =>
+  Effect.gen(function* () {
+    const seen: Array<{ type: string; text: string }> = []
+    const { published, publisher } = capture("anthropic", {
+      complete: (type, text) =>
+        Effect.sync(() => {
+          seen.push({ type, text })
+          return text.replaceAll("[hidden]", "restored")
+        }),
+    })
+    yield* Effect.forEach(
+      [
+        LLMEvent.textStart({ id: "text" }),
+        LLMEvent.textDelta({ id: "text", text: "partial" }),
+        LLMEvent.textEnd({ id: "text", text: "final [hidden]" }),
+        LLMEvent.reasoningStart({ id: "reasoning" }),
+        LLMEvent.reasoningDelta({ id: "reasoning", text: "[hid" }),
+        LLMEvent.reasoningDelta({ id: "reasoning", text: "den]" }),
+        LLMEvent.reasoningEnd({ id: "reasoning" }),
+        LLMEvent.textStart({ id: "native-text", providerMetadata: { anthropic: { id: "native" } } }),
+        LLMEvent.textDelta({ id: "native-text", text: "[hidden]" }),
+        LLMEvent.textEnd({ id: "native-text" }),
+        LLMEvent.reasoningStart({ id: "signed" }),
+        LLMEvent.reasoningDelta({
+          id: "signed",
+          text: "[hidden]",
+          providerMetadata: { anthropic: { signature: "proof" } },
+        }),
+        LLMEvent.reasoningEnd({ id: "signed" }),
+      ],
+      publisher.publish,
+      { discard: true },
+    )
+    expect(seen).toEqual([
+      { type: "text", text: "final [hidden]" },
+      { type: "reasoning", text: "[hidden]" },
+    ])
+    expect(published.find((event) => event.type === "session.text.ended.1")?.data).toMatchObject({
+      text: "final restored",
+    })
+    expect(published.find((event) => event.type === "session.reasoning.ended.1")?.data).toMatchObject({
+      text: "restored",
+    })
+    expect(published.find((event) => event.type === "session.text.delta")?.data).toMatchObject({ delta: "partial" })
+    expect(published.find((event) => event.type === "session.reasoning.delta")?.data).toMatchObject({
+      delta: "[hidden]",
+    })
+    expect(published.findLast((event) => event.type === "session.text.ended.1")?.data).toMatchObject({
+      text: "[hidden]",
+      native: { id: "native" },
+    })
+    expect(published.findLast((event) => event.type === "session.reasoning.ended.1")?.data).toMatchObject({
+      text: "[hidden]",
+      native: { signature: "proof" },
+    })
+  }),
+)
+
+for (const terminal of ["interrupt", "failure"] as const) {
+  it.effect(`completes unfinished fragments during ${terminal} flush`, () =>
+    Effect.gen(function* () {
+      const { published, publisher } = capture("anthropic", {
+        complete: (_type, text) => Effect.succeed(text.replaceAll("[hidden]", "restored")),
+      })
+      const ready = yield* Deferred.make<void>()
+      const fiber = yield* Effect.gen(function* () {
+        yield* publisher.publish(LLMEvent.textStart({ id: "text" }))
+        yield* publisher.publish(LLMEvent.textDelta({ id: "text", text: "[hidden]" }))
+        yield* publisher.publish(LLMEvent.reasoningStart({ id: "reasoning" }))
+        yield* publisher.publish(LLMEvent.reasoningDelta({ id: "reasoning", text: "[hidden]" }))
+        yield* Deferred.succeed(ready, undefined)
+        yield* terminal === "interrupt" ? Effect.never : Effect.fail("provider failed")
+      }).pipe(Effect.ensuring(publisher.flush()), Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(ready)
+      if (terminal === "interrupt") yield* Fiber.interrupt(fiber)
+      expect(Exit.isFailure(yield* Fiber.await(fiber))).toBe(true)
+      expect(published.find((event) => event.type === "session.text.ended.1")?.data).toMatchObject({ text: "restored" })
+      expect(published.find((event) => event.type === "session.reasoning.ended.1")?.data).toMatchObject({
+        text: "restored",
+      })
+    }),
+  )
+}
 
 test("tool input deltas are accumulated without being published", async () => {
   const { published, publisher } = capture()

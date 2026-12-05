@@ -442,6 +442,31 @@ it.effect(
   { timeout: 15_000 },
 )
 
+it.effect("completes the generated text before return without changing durable state", () =>
+  Effect.gen(function* () {
+    instruction = "Initial context"
+    const { db, bus, instructions, session, instances } = yield* setup
+    yield* InstructionState.prepare(db, bus, instructions, sessionID)
+    const before = yield* durableState(db, sessionID)
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "text.complete", (event) =>
+      Effect.sync(() => {
+        expect(event.sessionID).toBe(sessionID)
+        expect(event.kind).toBe("generate")
+        expect(event.type).toBe("text")
+        expect(event.text).toBe("Transient answer")
+        event.text = "Restored answer"
+      }),
+    )
+    expect(
+      yield* SessionGenerate.generate({ session, prompt: "Summarize" }).pipe(
+        Effect.provideService(Instance.Service, instances),
+      ),
+    ).toMatchObject({ text: "Restored answer" })
+    expect(yield* durableState(db, sessionID)).toEqual(before)
+  }),
+)
+
 it.effect("regenerates a failed partial answer without mutating Session history", () =>
   Effect.gen(function* () {
     instruction = "Initial context"

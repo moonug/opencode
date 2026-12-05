@@ -26,6 +26,7 @@ import type {
   SessionRequestKind,
   SessionRequestMessage,
   SessionTitle,
+  SessionTextComplete,
 } from "@opencode/plugin/effect/session"
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
@@ -72,6 +73,7 @@ export interface Prepared<Event = SessionRequest> {
   readonly request: LLMRequest
   readonly options: StreamOptions
   readonly retry: (event: PluginHooks.Domains["session"]["retry"]) => Effect.Effect<void>
+  readonly complete: (type: SessionTextComplete["type"], text: string) => Effect.Effect<string>
   /** Runs a tool call against the tools this request advertised. */
   readonly executeTool: (
     input: Parameters<Tool.Snapshot["execute"]>[0],
@@ -434,6 +436,16 @@ export const layer = Layer.effect(
         event: shaped,
         request,
         options: { ...(http ? { http } : {}), ...(webSocket ? { webSocket } : {}) },
+        complete: (type: SessionTextComplete["type"], text: string) =>
+          hooks.trigger("session", "text.complete", { ...scope, type, text }).pipe(
+            Effect.interruptible,
+            Effect.map((event) => event.text),
+            Effect.timeoutOrElse({
+              duration: "5 seconds",
+              orElse: () =>
+                Effect.logWarning("Session text.complete timed out; preserving provider text").pipe(Effect.as(text)),
+            }),
+          ),
         retry: (event: Parameters<Prepared["retry"]>[0]) =>
           hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
         // Permission.assert and the question tool throw declines as defects so tools cannot

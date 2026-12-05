@@ -151,6 +151,7 @@ const stop = Effect.fn(function* (
       agent: Agent.defaultID,
       model,
       prepared: {
+        complete: (_type, text) => Effect.succeed(text),
         retry: () => Effect.void,
         request: ai.request({ model: model.model, prompt: "Run a tool" }),
         options: {},
