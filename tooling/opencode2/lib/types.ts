@@ -1,0 +1,65 @@
+import type { Database } from "bun:sqlite"
+
+export type Fingerprint = Record<string, { rows: number; sha256: string }>
+
+export type Settings = {
+  plugins: Array<string | { package: string }>
+  policies?: Array<{ action?: string; resource: string; effect?: string }>
+}
+
+export type Report = {
+  directory: string
+  candidate: string
+  oldRelease: string
+  before: Fingerprint
+  after: Fingerprint
+  ensemble: Fingerprint
+  config: Record<string, string>
+  configJSON: string
+  state: Record<string, string>
+  version: string
+  phase: "rehearsed"
+  rollbackDrill: true
+  maintenanceArchivesRestored: number
+  migrations: number
+  created: string
+}
+
+export type Check = {
+  verify(target: string): Promise<void>
+  inspect(input: { release: string; home: string; database: string; config: string }): Promise<void>
+}
+
+/** One recorded upgrade step. Versions, build checkout and database migrations are pinned per step. */
+export type Migration = {
+  /** Layer name: names the operation record, verification marker and backup directory. */
+  id: string
+  /** Release version required on disk before this step. */
+  from: string
+  /** Target release version. */
+  version: string
+  /** Required HEAD of the build checkout. */
+  upstream: string
+  /** Build checkout prepared by prepare.ts. */
+  host: string
+  pluginPaths: string[]
+  expectedPlugins: string[]
+  databaseMigrations: Array<{ id: string; sql: string | string[] }>
+  /** Earlier steps whose operation records must be terminal before this one starts. */
+  earlier: Migration[]
+  /** Whether activation requires the original database/release pair (false for the first step). */
+  requiresPair: boolean
+  /** Whether out-of-release plugin paths may stay configured. */
+  allowForeignPlugins?: boolean
+  patches?: (source: { patches?: string[] }) => string[]
+  assertBaseline?: (database: Database) => void
+  assertBefore: (fingerprint: Fingerprint) => void
+  assertAfter?: (before: Fingerprint, after: Fingerprint) => void
+  assertPlugins: (settings: Settings, migration: Migration) => void
+  assertProviders?: (settings: unknown) => Promise<void>
+  verifyMigration: (beforeFile: string, afterFile: string) => number
+  installation?: (report: Report) => object
+  readme: (readme: string, report: Report) => string
+  afterSwitch?: (release: string) => Promise<void>
+  check: () => Promise<Check>
+}

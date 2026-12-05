@@ -1,0 +1,10 @@
+{
+  "extends": "../../../opencode-v241-output/packages/core/tsconfig.tests.json",
+  "compilerOptions": {
+    "incremental": false,
+    "noEmit": true,
+    "typeRoots": ["../../../opencode-v241-output/packages/core/node_modules/@types"]
+  },
+  "references": [],
+  "include": ["main.ts", "lib/**/*.ts", "migrations/**/*.ts"]
+}

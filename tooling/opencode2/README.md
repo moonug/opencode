@@ -1,0 +1,58 @@
+# opencode2 upgrade tooling
+
+Recorded upgrade steps for the local opencode2 installation. Shared primitives live in `lib/`; each step in `migrations/<id>/` pins only what differs: versions, upstream commit, build checkout, database migrations, plugin policy and user-facing text.
+
+## Layout
+
+- `main.ts` - reads the installed state and dispatches one recorded step.
+- `lib/` - inventory, fingerprints, operation journal, pair switch/restore, the replay flow and the per-step CLI.
+- `migrations/220|221|241/` - step descriptors, `prepare.ts`, `check.ts`, the 2.4.1 runbook and plugin patch. Every step also runs standalone: `bun migrations/241/index.ts --stage`.
+- `install/` - historical installer for the 2.1.4 base release, pinned to its own build checkout and tsconfig.
+
+## State model
+
+`~/.local/share/opencode2/current` points at a release directory. `status` reads `releases/<version>/manifest.json` and looks up the recorded step whose `from` equals that version.
+
+```sh
+bun main.ts                 # status: installed version, next step, recorded chain
+bun main.ts --stage         # stage the next recorded step
+bun main.ts --verify        # run its isolated checks and seal the release
+bun main.ts --rehearse      # rehearse on copies, including the rollback drill
+bun main.ts --activate      # switch current and the database pair
+bun main.ts --rollback      # restore the pair of the installed step
+bun main.ts --upgrade       # stage, verify, rehearse and activate every pending step
+```
+
+Operation records keep their historical names (`upgrade-220.json`, `upgrade-221.json`, `upgrade-241.json`), so existing state is read without migration. Each step refuses to run while an earlier operation is not terminal.
+
+## Recorded chain
+
+```
+2.1.4+moonug.plugins.2-standalone.1
+  -> 2.2.0+moonug.plugins.1      (220)
+  -> 2.2.1+moonug.plugins.1      (221)
+  -> 2.2.1+moonug.effect-stack.1 (241)
+  -> 2.4.1+moonug.effect-stack.1 (241)
+```
+
+The jump between the two 2.2.1 releases covers local re-seals (`plugins.2` through `plugins.5`, `state-hash`, `cpu-cache`, `plugin-symlink`, `session-reconnect`, `agent-strings`) that were built by hand and have no recoverable checkout. They are not recorded as steps: on such a version `status` reports it as outside the recorded chain instead of guessing.
+
+## Prepare and verify
+
+Each step expects artifacts in its build checkout before `--stage`:
+
+- `<host>/.cache/upgrade-<id>/baseline.json` and `plugins/`, written by `migrations/<id>/prepare.ts`;
+- `<host>/.cache/upgrade-<id>/build/cli-darwin-arm64`, the compiled host.
+
+`prepare.ts` is manual: it asserts the installed payload, the build checkout HEAD and the baseline database journal. The 2.2.0 checkout no longer exists locally, so step 220 can only be replayed after restoring it.
+
+Every step pins its own `check.ts`. Steps 220 and 241 verify against the 2.4.1 checkout; step 221 uses the 2.4.1 client as well because its original checkout no longer has a working `effect` link. Historical steps cannot be re-run without reconstructing those releases.
+
+## Verification
+
+```sh
+bun test
+../../../opencode-v241-output/node_modules/.bin/tsc -p .
+```
+
+The 2.2.0 schema tests are skipped when `opencode-v220-output` is absent. `install/` keeps its own `tsconfig.json` because it is pinned to the 2.1.4 checkout.
