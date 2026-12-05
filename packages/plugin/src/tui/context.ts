@@ -535,6 +535,17 @@ export interface UI {
   readonly model: {
     /** The prompt's selected model; variant is undefined for the model default. Reactive when read in a Solid computation. */
     current(): { readonly providerID: string; readonly modelID: string; readonly variant?: string } | undefined
+    /** Per-agent selections for the current Session, including optimistic picker drafts. Reactive when read in a Solid computation. */
+    snapshot(): {
+      readonly sessionID?: string
+      readonly agentID?: string
+      readonly agentModels: Readonly<Record<string, {
+        readonly providerID: string
+        readonly modelID: string
+        readonly variant?: string
+        readonly pinned?: boolean
+      }>>
+    }
     readonly variant: {
       /** Variant IDs of the selected model. Reactive when read in a Solid computation. */
       list(): readonly string[]
