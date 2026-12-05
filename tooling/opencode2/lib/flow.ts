@@ -1,0 +1,421 @@
+import assert from "node:assert/strict"
+import { Database } from "bun:sqlite"
+import { constants } from "node:fs"
+import { chmod, copyFile, cp, mkdir, rename, stat, statfs, symlink, unlink, writeFile } from "node:fs/promises"
+import { realpath } from "node:fs/promises"
+import path from "node:path"
+import { isDeepStrictEqual } from "node:util"
+import { assertClosed, assertIdle, backup, checkpoint, databaseFingerprint, restoreSweep } from "./database"
+import { exists, hashFile, journal, safePath, tree } from "./fs"
+import { inventory, privateCopy, verifyManifest } from "./inventory"
+import { assertTerminalOperations, beginOperation, coordinator, readOperation, recoverUnswitched } from "./operation"
+import { app, config, ensemble, live, releaseAt, state } from "./paths"
+import { restorePair, switchPair } from "./switch"
+import type { Migration, Report, Settings } from "./types"
+
+export async function stage(migration: Migration) {
+  const release = releaseAt(migration.version)
+  const staging = `${release}.staging`
+  assert(!(await exists(release)) && !(await exists(staging)), "Release destination already exists")
+  const cache = path.join(migration.host, `.cache/upgrade-${migration.id}`)
+  const baselineFile = path.join(cache, "baseline.json")
+  assert(await exists(baselineFile), `Missing prepared baseline ${baselineFile}`)
+  const baseline = await Bun.file(baselineFile).json()
+  assert.equal(baseline.current, releaseAt(migration.from))
+  assert.equal(baseline.sourceManifest.version, migration.from)
+  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], {
+    cwd: migration.host,
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  assert.equal(head.exitCode, 0)
+  assert.equal(head.stdout.toString().trim(), migration.upstream, "Unexpected build checkout")
+  assert(
+    isDeepStrictEqual(
+      await inventory(releaseAt(migration.from)),
+      baseline.installedFiles ?? baseline.sourceManifest.files,
+    ),
+    "Original installed payload changed",
+  )
+  await safePath(staging)
+  await mkdir(staging, { mode: 0o700 })
+  await cp(path.join(cache, "build/cli-darwin-arm64"), path.join(staging, "host"), {
+    recursive: true,
+    force: false,
+    errorOnExist: true,
+  })
+  await cp(path.join(cache, "plugins"), path.join(staging, "plugins"), {
+    recursive: true,
+    force: false,
+    errorOnExist: true,
+  })
+  const patch = Bun.spawnSync(["git", "diff", "--binary", "HEAD"], {
+    cwd: migration.host,
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  assert.equal(patch.exitCode, 0)
+  await writeFile(path.join(staging, "host/source.patch"), patch.stdout, { flag: "wx", mode: 0o600 })
+  await writeFile(
+    path.join(staging, "manifest.json"),
+    JSON.stringify(
+      {
+        version: migration.version,
+        upstream: migration.upstream,
+        platform: "darwin-arm64",
+        channel: "local",
+        plugins: baseline.sourceManifest.plugins,
+        patches: migration.patches
+          ? migration.patches(baseline.sourceManifest)
+          : baseline.sourceManifest.patches,
+        files: await inventory(staging),
+      },
+      null,
+      2,
+    ) + "\n",
+    { flag: "wx", mode: 0o600 },
+  )
+  await verifyManifest(staging, migration)
+  console.log(JSON.stringify({ staged: true, version: migration.version }))
+}
+
+export async function verify(migration: Migration) {
+  const release = releaseAt(migration.version)
+  const staging = `${release}.staging`
+  const manifest = await verifyManifest(staging, migration)
+  assert(!(await exists(release)), "Release already exists")
+  const check = await migration.check()
+  await check.verify(staging)
+  await verifyManifest(staging, migration)
+  for (const [file, info] of Object.entries(await inventory(staging)))
+    await chmod(path.join(staging, file), info.mode & 0o111 ? 0o555 : 0o444)
+  await writeFile(
+    path.join(staging, "manifest.json"),
+    JSON.stringify({ ...manifest, files: await inventory(staging) }, null, 2) + "\n",
+  )
+  await chmod(path.join(staging, "manifest.json"), 0o444)
+  await rename(staging, release)
+  await verifyManifest(release, migration)
+  const marker = path.join(app, `checks/upgrade-${migration.id}-verified.json`)
+  await safePath(marker)
+  if (await exists(marker)) {
+    // Re-sealing the same version supersedes the previous marker; a foreign version must not be touched.
+    const previous = await Bun.file(marker).json()
+    assert(previous && previous.version === migration.version, "Verification marker belongs to a different version")
+    await unlink(marker)
+  }
+  await writeFile(
+    marker,
+    JSON.stringify({
+      version: migration.version,
+      release,
+      manifest: await hashFile(path.join(release, "manifest.json")),
+      verified: new Date().toISOString(),
+    }) + "\n",
+    { flag: "wx", mode: 0o600 },
+  )
+  console.log(JSON.stringify({ sealed: true, verified: true, version: migration.version }))
+}
+
+export async function rehearsal(
+  migration: Migration,
+  directory = path.join(app, `backups/upgrade-${migration.id}-${crypto.randomUUID()}`),
+) {
+  const release = releaseAt(migration.version)
+  const oldRelease = releaseAt(migration.from)
+  await safePath(directory)
+  await verifyManifest(release, migration)
+  const free = await statfs(app)
+  assert(free.bavail * free.bsize > (await stat(live)).size * 3 + 5 * 1024 ** 3, "Insufficient backup space")
+  // The rehearsal works entirely on copies, so the live installation may keep running: the online
+  // backup is a consistent snapshot. The strict idle checks stay on activation, which switches for real.
+  await mkdir(directory, { mode: 0o700 })
+  await backup(live, path.join(directory, "before.db"))
+  await backup(ensemble, path.join(directory, "ensemble.db"))
+  for (const [source, name] of [
+    [config, "config"],
+    [state, "state"],
+    [path.join(app, "installation.json"), "installation.json"],
+    [path.join(app, "README.md"), "README.md"],
+  ] as const)
+    await cp(source, path.join(directory, name), {
+      recursive: true,
+      force: false,
+      errorOnExist: true,
+      verbatimSymlinks: true,
+    })
+  const before = databaseFingerprint(path.join(directory, "before.db"))
+  migration.assertBefore(before)
+  const home = path.join(directory, "work")
+  await mkdir(home)
+  const candidate = path.join(home, "candidate.db")
+  await copyFile(path.join(directory, "before.db"), candidate, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
+  const copiedConfig = path.join(home, "config")
+  await privateCopy(config, copiedConfig)
+  assert(
+    !(await exists(path.join(copiedConfig, "opencode.jsonc"))),
+    "Additional copied JSONC configuration requires validation",
+  )
+  const configJSON = await hashFile(path.join(copiedConfig, "opencode.json"))
+  const settings: Settings = await Bun.file(path.join(copiedConfig, "opencode.json")).json()
+  await migration.assertProviders?.(settings)
+  const replacements = new Map(
+    [path.join(app, "current"), oldRelease].flatMap((root) =>
+      migration.pluginPaths.map(
+        (name) => [path.join(root, "plugins", name), path.join(release, "plugins", name)] as const,
+      ),
+    ),
+  )
+  if (!migration.allowForeignPlugins)
+    assert.equal(settings.plugins.length, migration.pluginPaths.length, "Unexpected configured plugin set")
+  settings.plugins = settings.plugins.map((item) => {
+    const configured = typeof item === "string" ? item : item.package
+    const replacement = replacements.get(configured)
+    if (replacement) return typeof item === "string" ? replacement : { ...item, package: replacement }
+    // Out-of-release plugin paths (user forks outside the managed releases) pass through untouched.
+    assert(
+      migration.allowForeignPlugins === true &&
+        !configured.startsWith(path.join(app, "current") + path.sep) &&
+        !configured.startsWith(oldRelease + path.sep),
+      "Unexpected configured plugin path",
+    )
+    return item
+  })
+  settings.policies = settings.policies?.map((rule) => {
+    const replacement =
+      rule.action === "integration.use" && rule.resource.startsWith("plugin:")
+        ? replacements.get(rule.resource.slice(7))
+        : undefined
+    return replacement ? { ...rule, resource: `plugin:${replacement}` } : rule
+  })
+  await writeFile(path.join(copiedConfig, "opencode.json"), JSON.stringify(settings) + "\n", { mode: 0o600 })
+  const check = await migration.check()
+  const started = Date.now()
+  await check.inspect({ release, home, database: candidate, config: copiedConfig })
+  const maintenanceArchivesRestored = restoreSweep(path.join(directory, "before.db"), candidate, started, Date.now())
+  checkpoint(candidate)
+  const migrationsApplied = migration.verifyMigration(path.join(directory, "before.db"), candidate)
+  const after = databaseFingerprint(candidate)
+  migration.assertAfter?.(before, after)
+  const drill = path.join(directory, "rollback-drill")
+  await mkdir(drill, { mode: 0o700 })
+  // The drill reuses switchPair/restorePair verbatim; both assert an idle database, which activation
+  // will have for real after a shutdown. Copies of the live snapshot and the verified candidate
+  // inherit claimed sessions and inbox rows, so each drill copy is sanitized to that shutdown state
+  // and fingerprinted locally. The report's own before/after stay the untouched fingerprints.
+  const sanitizeShutdownState = (file: string) => {
+    const db = new Database(file)
+    try {
+      db.run("UPDATE session_v2 SET time_suspended = NULL, time_compacting = NULL, resume_attempts = 0")
+      db.run("DELETE FROM session_inbox")
+    } finally {
+      db.close()
+    }
+  }
+  const trial = {
+    directory: drill,
+    database: path.join(drill, "active.db"),
+    candidate: path.join(drill, "candidate.db"),
+    current: path.join(drill, "current"),
+    oldRelease,
+    newRelease: release,
+    before,
+    after,
+  }
+  await copyFile(
+    path.join(directory, "before.db"),
+    trial.database,
+    constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE,
+  )
+  sanitizeShutdownState(trial.database)
+  checkpoint(trial.database)
+  trial.before = databaseFingerprint(trial.database)
+  await copyFile(candidate, trial.candidate, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
+  sanitizeShutdownState(trial.candidate)
+  checkpoint(trial.candidate)
+  trial.after = databaseFingerprint(trial.candidate)
+  await symlink(path.relative(drill, oldRelease), trial.current)
+  await switchPair(trial)
+  await restorePair(trial)
+  const report: Report = {
+    directory,
+    candidate,
+    oldRelease,
+    before,
+    after,
+    ensemble: databaseFingerprint(path.join(directory, "ensemble.db")),
+    config: await tree(path.join(directory, "config")),
+    configJSON,
+    state: await tree(path.join(directory, "state")),
+    version: migration.version,
+    phase: "rehearsed",
+    rollbackDrill: true,
+    maintenanceArchivesRestored,
+    migrations: migrationsApplied,
+    created: new Date().toISOString(),
+  }
+  await journal(path.join(directory, "report.json"), report)
+  console.log(
+    JSON.stringify({
+      rehearsed: true,
+      directory,
+      sessions: after.session_v2.rows,
+      messages: after.session_message.rows,
+      migrations: migrationsApplied,
+      rollbackDrill: true,
+      maintenanceArchivesRestored,
+    }),
+  )
+  return report
+}
+
+export async function activate(migration: Migration) {
+  const release = releaseAt(migration.version)
+  const lock = path.join(app, "migration.lock")
+  const guard = await beginOperation(app, migration)
+  const operation = guard.operation
+  try {
+    const marker = path.join(app, `checks/upgrade-${migration.id}-verified.json`)
+    await safePath(marker)
+    const verified = await Bun.file(marker).json()
+    assert.equal(verified.version, migration.version)
+    assert.equal(verified.release, release)
+    assert.equal(verified.manifest, await hashFile(path.join(release, "manifest.json")))
+    const settings: Settings = await Bun.file(path.join(config, "opencode.json")).json()
+    migration.assertPlugins(settings, migration)
+    assertClosed(live)
+    assertClosed(ensemble)
+    assertIdle(live)
+    const report = await rehearsal(migration)
+    assert(isDeepStrictEqual(report.ensemble, databaseFingerprint(ensemble)), "Ensemble data changed")
+    assert(isDeepStrictEqual(report.config, await tree(config)), "Configuration changed")
+    assert.equal(report.configJSON, await hashFile(path.join(config, "opencode.json")), "Configuration target changed")
+    assert(isDeepStrictEqual(report.state, await tree(state)), "Client state changed")
+    await journal(path.join(app, `upgrade-${migration.id}.json`), { ...operation, phase: "switching" })
+    await switchPair({
+      database: live,
+      candidate: report.candidate,
+      current: path.join(app, "current"),
+      oldRelease: releaseAt(migration.from),
+      newRelease: release,
+      directory: report.directory,
+      before: report.before,
+      after: report.after,
+    })
+    await verifyManifest(release, migration)
+    migration.verifyMigration(path.join(report.directory, "before.db"), live)
+    assertIdle(live)
+    const installed = new Database(live, { readonly: true })
+    try {
+      assert.equal(Object.values(installed.query("PRAGMA integrity_check").get()!)[0], "ok")
+      assert.equal(
+        installed.query<{ count: number }, []>("SELECT count(*) AS count FROM pragma_foreign_key_check").get()!.count,
+        0,
+      )
+    } finally {
+      installed.close()
+    }
+    const result = Bun.spawnSync([path.join(release, "host/bin/opencode"), "--version"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    assert.equal(result.exitCode, 0)
+    assert.equal(result.stdout.toString().trim(), `opencode v${migration.version}`)
+    await safePath(path.join(app, "installation.json"))
+    const installation = migration.installation
+      ? migration.installation(report)
+      : {
+          ...(await Bun.file(path.join(report.directory, "installation.json")).json()),
+          version: migration.version,
+          phase: "installed",
+          installedAt: new Date().toISOString(),
+          release: path.relative(app, release),
+          upgradeBackup: report.directory,
+          checks: { manifest: true, isolatedServer: true, isolatedTui: true, historyPreserved: true },
+        }
+    await journal(path.join(app, "installation.json"), installation)
+    await safePath(path.join(app, "README.md"))
+    const readme = await Bun.file(path.join(report.directory, "README.md")).text()
+    await writeFile(path.join(app, "README.md"), migration.readme(readme, report))
+    await journal(path.join(app, `upgrade-${migration.id}.json`), { ...operation, phase: "activated" })
+    await journal(path.join(report.directory, "activation.json"), {
+      version: migration.version,
+      activated: new Date().toISOString(),
+      sessions: report.after.session_v2.rows,
+      messages: report.after.session_message.rows,
+    })
+    await unlink(lock)
+    await migration.afterSwitch?.(release)
+    console.log(JSON.stringify({ activated: true, version: migration.version, backup: report.directory }))
+  } catch (error) {
+    await restoreOperation(migration)
+    throw error
+  } finally {
+    await guard.close()
+  }
+}
+
+export async function restoreOperation(migration: Migration) {
+  const release = releaseAt(migration.version)
+  const oldRelease = releaseAt(migration.from)
+  const active = await readOperation(app, migration)
+  await assertTerminalOperations(app, migration.earlier)
+  const current = await realpath(path.join(app, "current"))
+  assert(current === oldRelease || current === release, "Current release changed independently")
+  const lock = path.join(app, "migration.lock")
+  await safePath(lock)
+  if (await exists(lock)) {
+    const owner = await Bun.file(lock).json()
+    assert.equal(owner.id, active.id, "Foreign migration lock")
+    assert.equal(owner.directory, active.directory, "Foreign migration lock")
+    assert.equal(owner.version, migration.version, "Foreign migration lock")
+  } else await writeFile(lock, JSON.stringify(active) + "\n", { flag: "wx", mode: 0o600 })
+  if (await recoverUnswitched(app, path.join(app, "current"), oldRelease, migration)) {
+    await unlink(lock)
+    console.log(JSON.stringify({ restored: true, backup: active.directory, switchStarted: false }))
+    return
+  }
+  for (const name of ["report.json", "installation.json", "README.md"])
+    await safePath(path.join(active.directory, name))
+  const report = await Bun.file(path.join(active.directory, "report.json")).json()
+  assert(report && report.version === migration.version && report.phase === "rehearsed", "Invalid rehearsal report")
+  assert.equal(report.directory, active.directory, "Unauthorized rehearsal directory")
+  assert.equal(report.candidate, path.join(active.directory, "work/candidate.db"), "Unauthorized candidate database")
+  assert.equal(report.oldRelease, oldRelease, "Unauthorized original release")
+  for (const name of ["installation.json", "README.md"]) await safePath(path.join(app, name))
+  if (await exists(live)) assertClosed(live)
+  assertClosed(ensemble)
+  assert(
+    isDeepStrictEqual(report.ensemble, databaseFingerprint(ensemble)),
+    "Ensemble changed; manual reconciliation required",
+  )
+  assert(isDeepStrictEqual(report.config, await tree(config)), "Configuration changed; manual reconciliation required")
+  assert.equal(report.configJSON, await hashFile(path.join(config, "opencode.json")), "Configuration target changed")
+  assert(isDeepStrictEqual(report.state, await tree(state)), "Client state changed; manual reconciliation required")
+  await restorePair({
+    directory: active.directory,
+    database: live,
+    candidate: report.candidate,
+    current: path.join(app, "current"),
+    oldRelease,
+    newRelease: release,
+  })
+  await journal(
+    path.join(app, "installation.json"),
+    await Bun.file(path.join(active.directory, "installation.json")).json(),
+  )
+  await writeFile(path.join(app, "README.md"), await Bun.file(path.join(active.directory, "README.md")).text())
+  await journal(path.join(app, `upgrade-${migration.id}.json`), { ...active, phase: "restored" })
+  await unlink(lock)
+  await migration.afterSwitch?.(oldRelease)
+  console.log(JSON.stringify({ restored: true, backup: active.directory }))
+}
+
+export async function rollback(migration: Migration) {
+  const unlock = await coordinator(app)
+  try {
+    await restoreOperation(migration)
+  } finally {
+    unlock()
+  }
+}
