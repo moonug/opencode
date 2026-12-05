@@ -15,6 +15,9 @@ import { Permission } from "./permission.js"
 import { TokenUsage } from "./token-usage.js"
 import { Revert } from "./session-revert.js"
 import { SessionFork } from "./session-fork.js"
+import { AgentModelSelection, AgentModels, Experimental } from "./session-experimental.js"
+
+export { AgentModelSelection, AgentModels, Experimental }
 
 export const ID = SessionID
 export type ID = SessionID
@@ -56,6 +59,7 @@ export const Info = Schema.Struct({
   title: Schema.String.pipe(optional),
   location: Location.Ref,
   subpath: RelativePath.pipe(optional),
+  experimental: Experimental.pipe(optional),
   metadata: Metadata.pipe(optional),
   /** Evaluated after the agent's rules; the last matching rule wins. */
   permissions: Permission.Ruleset.pipe(optional),
