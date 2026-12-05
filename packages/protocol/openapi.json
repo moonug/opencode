@@ -1108,6 +1108,16 @@
                       }
                     ]
                   },
+                  "experimental": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Session.Experimental"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "location": {
                     "anyOf": [
                       {
@@ -1941,6 +1951,112 @@
                 "properties": {
                   "model": {
                     "$ref": "#/components/schemas/Model.Ref"
+                  }
+                },
+                "required": ["model"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/experimental/session/{sessionID}/agent/{agentID}/model": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "experimental.session.agentModel.select",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "agentID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Agent.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "AgentNotFoundError | LocationNotFoundError | SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Save or reset a per-agent model selection without changing the active agent or model. A null model resets the selection.",
+        "summary": "Select a model for an agent in a session",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Model.Ref"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "pinned": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": ["model"],
@@ -10265,6 +10381,7 @@
                     "session.created",
                     "session.agent.selected",
                     "session.model.selected",
+                    "session.agent.model.selected",
                     "session.moved",
                     "session.renamed",
                     "session.metadata.updated",
@@ -10377,6 +10494,7 @@
                           "session.created",
                           "session.agent.selected",
                           "session.model.selected",
+                          "session.agent.model.selected",
                           "session.moved",
                           "session.renamed",
                           "session.metadata.updated",
@@ -17551,6 +17669,16 @@
                     "maximum": 9007199254740991
                   }
                 ]
+              },
+              "token_threshold": {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "exclusiveMinimum": 0
+              },
+              "context_threshold": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1
               }
             },
             "additionalProperties": false
@@ -23872,6 +24000,25 @@
         "required": ["_tag", "message"],
         "additionalProperties": false
       },
+      "Session.AgentModelSelection": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          },
+          "pinned": {
+            "type": "boolean"
+          }
+        },
+        "required": ["model"],
+        "additionalProperties": false
+      },
+      "Session.AgentModels": {
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/components/schemas/Session.AgentModelSelection"
+        }
+      },
       "Session.Event.Durable": {
         "anyOf": [
           {
@@ -23882,6 +24029,9 @@
           },
           {
             "$ref": "#/components/schemas/session.model.selected"
+          },
+          {
+            "$ref": "#/components/schemas/session.agent.model.selected"
           },
           {
             "$ref": "#/components/schemas/session.moved"
@@ -24019,6 +24169,15 @@
             "$ref": "#/components/schemas/session.message.content.updated"
           }
         ]
+      },
+      "Session.Experimental": {
+        "type": "object",
+        "properties": {
+          "agentModels": {
+            "$ref": "#/components/schemas/Session.AgentModels"
+          }
+        },
+        "additionalProperties": false
       },
       "Session.ForkBoundary": {
         "anyOf": [
@@ -24435,6 +24594,9 @@
           },
           "subpath": {
             "$ref": "#/components/schemas/RelativePath"
+          },
+          "experimental": {
+            "$ref": "#/components/schemas/Session.Experimental"
           },
           "metadata": {
             "$ref": "#/components/schemas/Session.Metadata"
@@ -26395,6 +26557,9 @@
           },
           {
             "$ref": "#/components/schemas/session.model.selected"
+          },
+          {
+            "$ref": "#/components/schemas/session.agent.model.selected"
           },
           {
             "$ref": "#/components/schemas/session.moved"
@@ -28368,6 +28533,71 @@
         "required": ["id", "created", "type", "data"],
         "additionalProperties": false
       },
+      "session.agent.model.selected": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.agent.model.selected"]
+          },
+          "durable": {
+            "type": "object",
+            "properties": {
+              "aggregateID": {
+                "type": "string"
+              },
+              "seq": {
+                "$ref": "#/components/schemas/Event.Seq"
+              },
+              "version": {
+                "$ref": "#/components/schemas/Event.VersionEncoded_c77c5abcb68d"
+              }
+            },
+            "required": ["aggregateID", "seq", "version"],
+            "additionalProperties": false
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "agent": {
+                "$ref": "#/components/schemas/Agent.ID"
+              },
+              "model": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Model.Ref"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "pinned": {
+                "type": "boolean"
+              }
+            },
+            "required": ["sessionID", "agent", "model"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "durable", "data"],
+        "additionalProperties": false
+      },
       "session.agent.selected": {
         "type": "object",
         "properties": {
@@ -28761,6 +28991,9 @@
               },
               "model": {
                 "$ref": "#/components/schemas/Model.Ref"
+              },
+              "experimental": {
+                "$ref": "#/components/schemas/Session.Experimental"
               },
               "metadata": {
                 "$ref": "#/components/schemas/Session.Metadata"

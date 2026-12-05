@@ -14,6 +14,7 @@ import { Context, Schema, SchemaGetter, Struct } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/http-api"
 import {
   ConflictError,
+  AgentNotFoundError,
   LocationNotFoundError,
   CommandExecutionError,
   CommandNotFoundError,
@@ -174,6 +175,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           title: Schema.String.pipe(Schema.optional),
           agent: Agent.ID.pipe(Schema.optional),
           model: Model.Ref.pipe(Schema.optional),
+          experimental: Session.Experimental.pipe(Schema.optional),
           location: Location.PublicRef.pipe(Schema.optional),
           metadata: Session.Metadata.pipe(Schema.optional),
           permissions: Permission.Ruleset.pipe(Schema.optional),
@@ -299,6 +301,21 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           identifier: "session.switchModel",
           summary: "Switch session model",
           description: "Switch the model used by subsequent provider turns.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.agentModel.select", "/api/experimental/session/:sessionID/agent/:agentID/model", {
+        params: { sessionID: Session.ID, agentID: Agent.ID },
+        payload: Schema.Struct({ model: Schema.NullOr(Model.Ref), pinned: Schema.Boolean.pipe(Schema.optional) }),
+        success: HttpApiSchema.NoContent,
+        error: [AgentNotFoundError, LocationNotFoundError, SessionNotFoundError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.agentModel.select",
+          summary: "Select a model for an agent in a session",
+          description:
+            "Save or reset a per-agent model selection without changing the active agent or model. A null model resets the selection.",
         }),
       ),
     )

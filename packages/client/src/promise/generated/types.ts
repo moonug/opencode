@@ -1093,6 +1093,8 @@ export type ReferenceSource = ReferenceLocalSource | ReferenceGitSource
 
 export type WorktreeList = Array<WorktreeDirectory>
 
+export type SessionAgentModelSelection = { model: ModelRef; pinned?: boolean }
+
 export type SessionMessageModelSelected = {
   id: SessionMessageID
   metadata?: { [x: string]: JsonValue }
@@ -1256,6 +1258,16 @@ export type SessionModelSelected = {
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
   data: { sessionID: SessionID; model: ModelRef; previous?: ModelRef }
+}
+
+export type SessionAgentModelSelected = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.agent.model.selected"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID; agent: AgentID; model: ModelRef | null; pinned?: boolean }
 }
 
 export type SessionMoved = {
@@ -2361,6 +2373,8 @@ export type ReferenceInfo = {
   source: ReferenceSource
 }
 
+export type SessionAgentModels = { [x: string]: SessionAgentModelSelection }
+
 export type SessionMessageCompaction =
   | SessionMessageCompactionRunning
   | SessionMessageCompactionCompleted
@@ -2421,48 +2435,6 @@ export type ModelInfo = {
   status: "alpha" | "beta" | "deprecated" | "active"
   enabled: boolean
   limit: { context: number; input?: number; output: number }
-}
-
-export type SessionInfo = {
-  id: SessionID
-  parentID?: SessionID
-  fork?: { sessionID: SessionID; boundary: SessionForkBoundary }
-  projectID: ProjectID
-  agent?: AgentID
-  model?: ModelRef
-  cost: MoneyUSD
-  tokens: TokenUsageInfo
-  outcome?: "succeeded" | "failed" | "interrupted"
-  time: { created: number; updated: number; busy?: number; idle?: number; viewed?: number; archived?: number }
-  title?: string
-  subpath?: RelativePath
-  metadata?: SessionMetadata
-  permissions?: PermissionRuleset
-  revert?: SessionRevert
-  location: LocationPublicRef
-}
-
-export type SessionCreated = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.created"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: {
-    sessionID: SessionID
-    projectID: ProjectID
-    location: LocationRef
-    subpath?: RelativePath
-    parentID?: SessionID
-    slug: string
-    title?: string
-    agent?: AgentID
-    model?: ModelRef
-    metadata?: SessionMetadata
-    permissions?: PermissionRuleset
-    version: string
-  }
 }
 
 export type SessionPermissions = {
@@ -2589,6 +2561,8 @@ export type ConfigEntry =
           background?: boolean
           keep?: { tokens?: number }
           buffer?: ConfigCompactionPercent | number
+          token_threshold?: number
+          context_threshold?: number
         }
         skills?: Array<string>
         commands?: {
@@ -2782,6 +2756,8 @@ export type ExperimentalJobUpdated = {
 
 export type FormFields1 = [FormField1, ...Array<FormField1>]
 
+export type SessionExperimental = { agentModels?: SessionAgentModels }
+
 export type AgentInfo = {
   id: AgentID
   name: string
@@ -2794,11 +2770,6 @@ export type AgentInfo = {
   color?: AgentColor
   steps?: number
   permissions: PermissionRuleset
-}
-
-export type SessionsResponse = {
-  data: Array<SessionInfo>
-  cursor: { previous?: SessionsCursor | null; next?: SessionsCursor | null }
 }
 
 export type AutomationInfo = {
@@ -2879,6 +2850,50 @@ export type GenerateDecisionsResponse = { data: GenerateDecisionResult }
 
 export type FormInfo1 = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata1; fields: FormFields1 }
 
+export type SessionInfo = {
+  id: SessionID
+  parentID?: SessionID
+  fork?: { sessionID: SessionID; boundary: SessionForkBoundary }
+  projectID: ProjectID
+  agent?: AgentID
+  model?: ModelRef
+  cost: MoneyUSD
+  tokens: TokenUsageInfo
+  outcome?: "succeeded" | "failed" | "interrupted"
+  time: { created: number; updated: number; busy?: number; idle?: number; viewed?: number; archived?: number }
+  title?: string
+  subpath?: RelativePath
+  experimental?: SessionExperimental
+  metadata?: SessionMetadata
+  permissions?: PermissionRuleset
+  revert?: SessionRevert
+  location: LocationPublicRef
+}
+
+export type SessionCreated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.created"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: {
+    sessionID: SessionID
+    projectID: ProjectID
+    location: LocationRef
+    subpath?: RelativePath
+    parentID?: SessionID
+    slug: string
+    title?: string
+    agent?: AgentID
+    model?: ModelRef
+    experimental?: SessionExperimental
+    metadata?: SessionMetadata
+    permissions?: PermissionRuleset
+    version: string
+  }
+}
+
 export type SessionMessageInfo =
   | SessionMessageAgentSelected
   | SessionMessageModelSelected
@@ -2918,6 +2933,11 @@ export type FormCreated = {
   data: { form: FormInfo1 }
 }
 
+export type SessionsResponse = {
+  data: Array<SessionInfo>
+  cursor: { previous?: SessionsCursor | null; next?: SessionsCursor | null }
+}
+
 export type SessionTransferData = { info: SessionInfo; messages: Array<SessionMessageInfo> }
 
 export type SessionMessagesResponse = {
@@ -2937,6 +2957,7 @@ export type SessionEventDurable =
   | SessionCreated
   | SessionAgentSelected
   | SessionModelSelected
+  | SessionAgentModelSelected
   | SessionMoved
   | SessionRenamed
   | SessionMetadataUpdated
@@ -2995,6 +3016,7 @@ export type V2Event =
   | SessionCreated
   | SessionAgentSelected
   | SessionModelSelected
+  | SessionAgentModelSelected
   | SessionMoved
   | SessionRenamed
   | SessionMetadataUpdated
@@ -3498,6 +3520,17 @@ export type SessionCreateInput = {
   readonly title?: string | null | undefined
   readonly agent?: string | null | undefined
   readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null | undefined
+  readonly experimental?:
+    | {
+        readonly agentModels?: {
+          readonly [x: string]: {
+            readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string }
+            readonly pinned?: boolean
+          }
+        }
+      }
+    | null
+    | undefined
   readonly location?: { readonly directory: string } | null | undefined
   readonly metadata?: { readonly [x: string]: JsonValue } | null | undefined
   readonly permissions?:
@@ -3995,6 +4028,14 @@ export type ExperimentalSessionImportInput = {
     }
     readonly title?: string
     readonly subpath?: string
+    readonly experimental?: {
+      readonly agentModels?: {
+        readonly [x: string]: {
+          readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string }
+          readonly pinned?: boolean
+        }
+      }
+    }
     readonly metadata?: { readonly [x: string]: JsonValue }
     readonly permissions?: ReadonlyArray<{
       readonly action: string
@@ -4025,6 +4066,15 @@ export type ExperimentalSessionImportOutput = { data: SessionInfo }["data"]
 export type ExperimentalSessionExportInput = { readonly sessionID: string; readonly sanitize?: boolean | undefined }
 
 export type ExperimentalSessionExportOutput = { data: SessionTransferData }["data"]
+
+export type ExperimentalSessionAgentModelSelectInput = {
+  readonly sessionID: string
+  readonly agentID: string
+  readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string } | null
+  readonly pinned?: boolean | null | undefined
+}
+
+export type ExperimentalSessionAgentModelSelectOutput = void
 
 export type ExperimentalSessionSkillInput = {
   readonly sessionID: string
@@ -4539,6 +4589,7 @@ export type EventSubscribeInput = {
         | "session.created"
         | "session.agent.selected"
         | "session.model.selected"
+        | "session.agent.model.selected"
         | "session.moved"
         | "session.renamed"
         | "session.metadata.updated"
