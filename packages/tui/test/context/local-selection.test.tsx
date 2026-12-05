@@ -224,6 +224,7 @@ test("home models and per-model variants survive restart without leaking to an u
     agents: { build: second, plan: second },
     recent: [second],
     favorite: [],
+    speed: {},
     variant: {
       "build/provider/second": "high",
       "plan/provider/second": "default",
@@ -276,6 +277,7 @@ test("session model and variant picks leave home choices intact", async () => {
     agents: { build: first, plan: second },
     recent: [second],
     favorite: [],
+    speed: {},
     variant: { "build/provider/first": "low" },
   })
   await restarted.data.session.sync("ses_first")
