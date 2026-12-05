@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util"
 import { databaseFingerprint } from "../../lib/database"
 import { runMigrationCommand } from "../../lib/cli"
 import { app } from "../../lib/paths"
+import { source } from "../../lib/source"
 
 export { app }
 import type { Migration, Settings } from "../../lib/types"
@@ -13,7 +14,7 @@ import { migration as previous } from "../221"
 
 export const version = "2.4.1+moonug.effect-stack.1"
 export const upstream = "6f0514052a3c859894ad01bb14cc14dda1e44b96"
-export const host = path.resolve(import.meta.dir, "../../../../../opencode-v241-output")
+export const host = () => source("241")
 const previousVersion = "2.2.1+moonug.effect-stack.1"
 export const pluginPaths = [
   "planning",
@@ -356,12 +357,13 @@ export function verifyMigration(beforeFile: string, afterFile: string) {
 }
 
 export async function assertProviderPackages(settings: unknown) {
+  const root = source("241")
   const { Effect, Option, Schema } = await import(
-    "../../../../../opencode-v241-output/packages/core/node_modules/effect/dist/index.js"
+    path.join(root, "packages/core/node_modules/effect/dist/index.js")
   )
-  const { ConfigProvider } = await import("../../../../../opencode-v241-output/packages/schema/src/config/provider")
-  const { Provider } = await import("../../../../../opencode-v241-output/packages/core/src/provider")
-  const { AISDKNative } = await import("../../../../../opencode-v241-output/packages/core/src/aisdk-native")
+  const { ConfigProvider } = await import(path.join(root, "packages/schema/src/config/provider"))
+  const { Provider } = await import(path.join(root, "packages/core/src/provider"))
+  const { AISDKNative } = await import(path.join(root, "packages/core/src/aisdk-native"))
   const decoded = Schema.decodeUnknownOption(
     Schema.Struct({
       provider: Schema.optional(Schema.Never),
@@ -369,8 +371,10 @@ export async function assertProviderPackages(settings: unknown) {
     }),
   )(settings)
   assert(Option.isSome(decoded), "Invalid copied provider configuration")
-  for (const [providerID, provider] of Object.entries(decoded.value.providers ?? {})) {
-    for (const [modelID, item] of [[undefined, provider], ...Object.entries(provider.models ?? {})] as const) {
+  for (const [providerID, provider] of Object.entries((decoded as any).value.providers ?? {}) as Array<[string, any]>) {
+    for (const [modelID, item] of [[undefined, provider], ...Object.entries(provider.models ?? {})] as Array<
+      [string | undefined, any]
+    >) {
       if (item.package === undefined) continue
       const target = {
         package: item.package,

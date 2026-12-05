@@ -4,7 +4,6 @@ import { mkdir, realpath } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { OpenCode } from "../../../../opencode-v241-output/packages/client/src/promise/index"
 import { exists } from "./fs"
 import { app, releaseAt } from "./paths"
 import type { Migration, Settings } from "./types"
@@ -29,11 +28,16 @@ export async function isolatedDirectory(root: string, directory: string) {
   }
 }
 
-export async function verifyHistory(
-  client: Pick<ReturnType<typeof OpenCode.make>, "message">,
-  database: Database,
-  sessionID: string,
-) {
+type HistoryClient = {
+  message: {
+    list(
+      input: { sessionID: string; limit: number; cursor?: string },
+      options?: { signal?: AbortSignal },
+    ): Promise<{ data: ReadonlyArray<{ id: string }>; cursor: { next?: string } }>
+  }
+}
+
+export async function verifyHistory(client: HistoryClient, database: Database, sessionID: string) {
   const expected = database
     .query<{ id: string }, [string]>("SELECT id FROM session_message WHERE session_id = ? ORDER BY seq DESC")
     .all(sessionID)

@@ -14,17 +14,18 @@ import { restorePair, switchPair } from "./switch"
 import type { Migration, Report, Settings } from "./types"
 
 export async function stage(migration: Migration) {
+  const host = migration.host()
   const release = releaseAt(migration.version)
   const staging = `${release}.staging`
   assert(!(await exists(release)) && !(await exists(staging)), "Release destination already exists")
-  const cache = path.join(migration.host, `.cache/upgrade-${migration.id}`)
+  const cache = path.join(host, `.cache/upgrade-${migration.id}`)
   const baselineFile = path.join(cache, "baseline.json")
   assert(await exists(baselineFile), `Missing prepared baseline ${baselineFile}`)
   const baseline = await Bun.file(baselineFile).json()
   assert.equal(baseline.current, releaseAt(migration.from))
   assert.equal(baseline.sourceManifest.version, migration.from)
   const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], {
-    cwd: migration.host,
+    cwd: host,
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -50,7 +51,7 @@ export async function stage(migration: Migration) {
     errorOnExist: true,
   })
   const patch = Bun.spawnSync(["git", "diff", "--binary", "HEAD"], {
-    cwd: migration.host,
+    cwd: host,
     stdout: "pipe",
     stderr: "pipe",
   })

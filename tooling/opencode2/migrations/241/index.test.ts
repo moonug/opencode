@@ -8,11 +8,14 @@ import { hashFile, tree } from "../../lib/fs"
 import { inventory } from "../../lib/inventory"
 import { beginOperation, coordinator, readOperation } from "../../lib/operation"
 import { app } from "../../lib/paths"
+import { optionalSource } from "../../lib/source"
 import { switchPair } from "../../lib/switch"
-import { host, migration, migrations, stopForeignServices, upstream, verifyMigration, version } from "./index"
+import { migration, migrations, stopForeignServices, upstream, verifyMigration, version } from "./index"
 import { candidateEnvironment, candidateVersion, profileReply, start, verify } from "./check"
 
 const directories: string[] = []
+const host = optionalSource("241")
+const sourceAvailable = host !== undefined
 const previousVersion = "2.2.1+moonug.effect-stack.1"
 
 test.each([
@@ -412,7 +415,7 @@ test.each(["installed", "missing", "data", "schema"])(
   },
 )
 
-test.each([
+test.skipIf(!sourceAvailable).each([
   ["native", "@opencode/ai/providers/openai", true],
   ["legacy", "@opencode/ai/providers/google-vertex-chat", true],
   ["AI SDK", "@ai-sdk/openai", true],
@@ -484,8 +487,8 @@ test("rehearsal refuses additional JSONC before starting a candidate and preserv
   expect(await Bun.file(path.join(input.root, "migration.lock")).exists()).toBe(false)
 })
 
-test("the build checkout and the pinned upstream commit are the ones the release was built from", async () => {
-  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: host, stdout: "pipe", stderr: "pipe" })
+test.skipIf(!host)("the build checkout and the pinned upstream commit are the ones the release was built from", async () => {
+  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: host!, stdout: "pipe", stderr: "pipe" })
   expect(head.exitCode).toBe(0)
   expect(head.stdout.toString().trim()).toBe(upstream)
 })

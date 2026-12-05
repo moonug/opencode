@@ -4,13 +4,23 @@ import { constants } from "node:fs"
 import { copyFile, lstat, mkdir, mkdtemp, open, realpath, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { OpenCode } from "../../../../../opencode-v241-output/packages/client/src/promise/index"
-import { Host } from "../../../../../opencode-v241-output/packages/plugin/src/host"
-import { Schema } from "../../../../../opencode-v241-output/packages/core/node_modules/effect/dist/index.js"
 import { isolatedDirectory, sandbox, verifyHistory } from "../../lib/checks"
 import { exists } from "../../lib/fs"
 import { app, releaseAt } from "../../lib/paths"
+import { source } from "../../lib/source"
 import { migration } from "./index"
+
+let modules: { OpenCode: any; Host: any; Schema: any } | undefined
+async function dependencies() {
+  if (modules) return modules
+  const root = source("241")
+  modules = {
+    OpenCode: (await import(path.join(root, "packages/client/src/promise/index"))).OpenCode,
+    Host: (await import(path.join(root, "packages/plugin/src/host"))).Host,
+    Schema: (await import(path.join(root, "packages/core/node_modules/effect/dist/index.js"))).Schema,
+  }
+  return modules
+}
 
 const { version, pluginPaths } = migration
 const expected = migration.expectedPlugins
@@ -177,6 +187,7 @@ export async function start(input: {
     assert(code === 0, "Candidate did not stop cleanly")
   }
   try {
+    const { OpenCode } = await dependencies()
     const client = OpenCode.make({
       baseUrl: await ready.promise,
       headers: { authorization: `Basic ${btoa(`opencode:${password}`)}` },
@@ -233,6 +244,7 @@ export function profileReply(body: {
 export async function verify(target: string) {
   process.umask(0o077)
   const expectedVersion = candidateVersion(target)
+  const { Host, Schema } = await dependencies()
   assert.equal(await realpath(target), target, "Candidate must be a canonical path")
   const python = Bun.which("python3")
   assert(python, "Planning requires Python 3.10+ on the user's PATH")
