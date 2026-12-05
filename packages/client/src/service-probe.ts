@@ -41,7 +41,11 @@ function fail(message: string) {
  * always resolve the same registration path.
  */
 export function fallback() {
-  return join(process.env["XDG_STATE_HOME"] || join(homedir(), ".local", "state"), "opencode", "service.json")
+  return join(
+    process.env["OPENCODE_STATE_DIR"] ||
+      join(process.env["XDG_STATE_HOME"] || join(homedir(), ".local", "state"), "opencode"),
+    "service.json",
+  )
 }
 
 /** Whether two registrations describe the same service instance. */

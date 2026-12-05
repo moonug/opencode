@@ -7,13 +7,13 @@ const cache = process.env.XDG_CACHE_HOME || (home ? path.join(home, ".cache") : 
 const config = process.env.XDG_CONFIG_HOME || (home ? path.join(home, ".config") : undefined)
 const state = process.env.XDG_STATE_HOME || (home ? path.join(home, ".local", "state") : undefined)
 
-/** The XDG base directories that root opencode's global paths. */
+/** Dedicated directories override the XDG roots for opencode's global paths. */
 export function roots(app: string) {
   return {
-    data: path.join(data!, app),
-    cache: path.join(cache!, app),
+    data: process.env.OPENCODE_DATA_DIR || path.join(data!, app),
+    cache: process.env.OPENCODE_CACHE_DIR || path.join(cache!, app),
     config: path.join(config!, app),
-    state: path.join(state!, app),
+    state: process.env.OPENCODE_STATE_DIR || path.join(state!, app),
     tmp: path.join(os.tmpdir(), app),
   }
 }
