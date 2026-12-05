@@ -42,6 +42,9 @@ export type Settings = {
   auto: boolean
   /** Room kept free below the model's limits before compacting: a share such as "20%", or tokens. Unset keeps 15%, and at least 16k, free. */
   buffer?: number | string
+  /** Additional early triggers; neither changes the summary request's budget. */
+  token_threshold?: number
+  context_threshold?: number
   /** Tokens of recent conversation kept verbatim beside the summary. */
   keep: number
   /** Summarize in the background as the context nears the threshold, so automatic compaction can swap it in. */
@@ -166,6 +169,8 @@ const CACHE_MARGIN = 30_000
 const PRECOMPUTED_TAIL_SHARE = 0.4
 /** Failed background summaries after which no new one starts until the next compaction. */
 const PRECOMPUTE_MAX_FAILURES = 2
+/** A configured threshold starts its background summary at this share of the threshold. */
+const PRECOMPUTE_RATIO = 0.85
 
 const SUMMARY_TEMPLATE = `You MUST use this format for your response (you may omit sections that aren't applicable). Do not include the <template> tags in your response.
 <template>
@@ -288,7 +293,7 @@ export const layer = Layer.effect(
             .pipe(Effect.orElseSucceed(() => undefined)))) ??
         context.model
       const ceiling = calculateCeiling(model.limit, buffer)
-      // An unknown window never triggers auto compaction, but the compaction request still needs a size to aim for.
+      // Unknown windows still need a finite target for summary requests.
       const cap = Number.isFinite(ceiling)
         ? ceiling
         : calculateCeiling({ ...model.limit, context: UNKNOWN_WINDOW }, buffer)
@@ -356,10 +361,18 @@ export const layer = Layer.effect(
       // An unknown window has an infinite ceiling, which this never reaches. Past the ceiling it still starts: at the
       // end of a turn, the next prompt then swaps it in instead of waiting for a summary.
       const ceiling = calculateCeiling(context.model.limit, settings.buffer)
+      const configured = calculateThreshold(context.model.limit, settings)
       const estimate = given ?? estimatePrompt(context)
-      const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
-      const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
-      if (total(estimate) < ceiling - Math.min(PRECOMPUTE_LEAD, (ceiling - cycleStart) / 2)) return
+      if (configured < Number.POSITIVE_INFINITY) {
+        // A configured threshold replaces the default lead: the summary starts at 85% of it.
+        const threshold = Math.min(ceiling, configured)
+        if (due(context, ceiling, estimate)) return
+        if (total(estimate) < threshold * PRECOMPUTE_RATIO) return
+      } else {
+        const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
+        const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
+        if (total(estimate) < ceiling - Math.min(PRECOMPUTE_LEAD, (ceiling - cycleStart) / 2)) return
+      }
 
       const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
       const anchor = context.messages[anchorIndex]
@@ -435,7 +448,8 @@ export const layer = Layer.effect(
       // An encrypted native window estimates as nothing, so wait for a response to measure it.
       const measured = messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
       if (measured < messages.findLastIndex(SessionHistory.isNativeCompaction)) return false
-      return total(estimate ?? estimatePrompt(context)) >= ceiling
+      const tokens = total(estimate ?? estimatePrompt(context))
+      return tokens >= ceiling || tokens > calculateThreshold(context.model.limit, state.get())
     }
 
     /**
@@ -1154,6 +1168,14 @@ const calculateCeiling = (limit: SessionContext.Loaded["model"]["limit"], buffer
   if (tokens !== undefined && tokens < window) return window - tokens
   return window - Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * RESERVE_MIN ? RESERVE_MIN : 0)
 }
+
+const calculateThreshold = (limit: SessionContext.Loaded["model"]["limit"], settings: Settings) =>
+  Math.min(
+    settings.token_threshold ?? Number.POSITIVE_INFINITY,
+    limit.context > 0 && settings.context_threshold !== undefined
+      ? limit.context * settings.context_threshold
+      : Number.POSITIVE_INFINITY,
+  )
 
 /**
  * The largest summary request that leaves `RESERVE_MIN` of the window for the summary, or less when the request

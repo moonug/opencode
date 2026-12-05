@@ -23,6 +23,7 @@ import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { DateTime, Effect, Fiber, Layer, Option, Schema, Stream } from "effect"
 import { testEffect } from "../lib/effect"
+import { drain } from "../lib/clock"
 import { host } from "../plugin/host"
 
 const model = LanguageModel.make({
@@ -55,6 +56,42 @@ const it = testEffect(
   ),
 )
 describe("ConfigCompactionPlugin.Plugin", () => {
+  for (const [key, first, second] of [
+    ["token_threshold", 10_000, 20_000],
+    ["context_threshold", 0.1, 0.2],
+  ] as const) {
+    it.effect(`layers and removes ${key} on reload`, () =>
+      Effect.gen(function* () {
+        const compaction = yield* SessionCompaction.Service
+        const config = yield* Config.Test
+        const bus = yield* Bus.Service
+        const entries = [first, second].map(
+          (value) =>
+            new Document({
+              type: "document",
+              info: new Info({ compaction: new ConfigCompaction.Info({ [key]: value }) }),
+            }),
+        )
+        const due = (tokens: number) =>
+          compaction
+            .compact({ reason: "auto", context: input(tokens).context })
+            .pipe(Effect.map((outcome) => outcome.status !== "skipped"))
+        yield* config.setEntries(entries)
+        yield* ConfigCompactionPlugin.Plugin.effect(host({ event: { subscribe: () => bus.subscribe(Event.Updated) } }))
+        expect(yield* due(15_000)).toBe(false)
+        expect(yield* due(20_000)).toBe(false)
+        expect(yield* due(20_001)).toBe(true)
+        yield* config.setEntries(entries.slice(0, 1))
+        yield* bus.publish(Event.Updated, {})
+        yield* drain
+        expect(yield* due(15_000)).toBe(true)
+        yield* config.setEntries([])
+        yield* bus.publish(Event.Updated, {})
+        yield* drain
+        expect(yield* due(15_000)).toBe(false)
+      }),
+    )
+  }
   it.live("merges settings and reloads changed config", () =>
     Effect.gen(function* () {
       const compaction = yield* SessionCompaction.Service
