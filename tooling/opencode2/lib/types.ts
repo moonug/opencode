@@ -28,6 +28,8 @@ export type Report = {
 export type Check = {
   verify(target: string): Promise<void>
   inspect(input: { release: string; home: string; database: string; config: string }): Promise<void>
+  /** Schema the candidate creates on a fresh database; required for release activation. */
+  schema?(): Promise<string>
 }
 
 /** One recorded upgrade step. Versions, build checkout and database migrations are pinned per step. */
@@ -49,6 +51,11 @@ export type Migration = {
   earlier: Migration[]
   /** Whether activation requires the original database/release pair (false for the first step). */
   requiresPair: boolean
+  /**
+   * "pair" (default) backs up and swaps the database with the release, so opencode2 must be stopped.
+   * "release" swaps only the current symlink and requires an unchanged schema.
+   */
+  activation?: "pair" | "release"
   /** Whether out-of-release plugin paths may stay configured. */
   allowForeignPlugins?: boolean
   patches?: (source: { patches?: string[] }) => string[]

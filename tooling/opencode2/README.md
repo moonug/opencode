@@ -6,7 +6,7 @@ Recorded upgrade steps for the local opencode2 installation. Shared primitives l
 
 - `main.ts` - reads the installed state and dispatches one recorded step.
 - `lib/` - inventory, fingerprints, operation journal, pair switch/restore, the replay flow and the per-step CLI.
-- `migrations/220|221|241/` - step descriptors, `prepare.ts`, `check.ts`, the 2.4.1 runbook and plugin patch. Every step also runs standalone: `bun migrations/241/index.ts --stage`.
+- `migrations/220|221|241|242/` - step descriptors, `prepare.ts`, `check.ts`, runbooks and plugin patch. Every step also runs standalone: `bun migrations/241/index.ts --stage`.
 - `install/launcher.sh` - the shell launcher fixture checked by the step 221 test.
 
 ## State model
@@ -33,9 +33,17 @@ Operation records keep their historical names (`upgrade-220.json`, `upgrade-221.
   -> 2.2.1+moonug.plugins.1      (221)
   -> 2.2.1+moonug.effect-stack.1 (241)
   -> 2.4.1+moonug.effect-stack.1 (241)
+  -> 2.4.1+moonug.effect-stack.2 (242)
 ```
 
 The jump between the two 2.2.1 releases covers local re-seals (`plugins.2` through `plugins.5`, `state-hash`, `cpu-cache`, `plugin-symlink`, `session-reconnect`, `agent-strings`) that were built by hand and have no recoverable checkout. They are not recorded as steps: on such a version `status` reports it as outside the recorded chain instead of guessing.
+
+## Activation modes
+
+- `pair` (default) backs up and swaps the database together with the release, so every opencode2 process must be stopped.
+- `release` is for schema-neutral steps: it swaps only the `current` symlink and leaves the database alone. Live sessions keep running on the previous release, and new launches use the new one. Activation refuses to run when the live schema differs from the schema the candidate creates on a fresh database.
+
+Step 242 uses `release` activation; earlier steps stay on `pair`.
 
 ## Prepare and verify
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { Database } from "bun:sqlite"
 import { constants } from "node:fs"
-import { chmod, copyFile, cp, mkdir, rename, stat, statfs, symlink, unlink, writeFile } from "node:fs/promises"
+import { chmod, copyFile, cp, mkdir, mkdtemp, rename, stat, statfs, symlink, unlink, writeFile } from "node:fs/promises"
 import { realpath } from "node:fs/promises"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
@@ -10,7 +10,8 @@ import { exists, hashFile, journal, safePath, tree } from "./fs"
 import { inventory, privateCopy, verifyManifest } from "./inventory"
 import { assertTerminalOperations, beginOperation, coordinator, readOperation, recoverUnswitched } from "./operation"
 import { app, config, ensemble, live, releaseAt, state } from "./paths"
-import { restorePair, switchPair } from "./switch"
+import { restorePair, restoreRelease, switchPair, switchRelease } from "./switch"
+import { fingerprint } from "./schema"
 import type { Migration, Report, Settings } from "./types"
 
 export async function stage(migration: Migration) {
@@ -81,6 +82,10 @@ export async function stage(migration: Migration) {
 }
 
 export async function verify(migration: Migration) {
+  if ((migration.activation ?? "pair") === "release") {
+    assert.equal(migration.databaseMigrations.length, 0, "Release activation requires no database migrations")
+    assert((await migration.check()).schema, "Release activation requires a schema check")
+  }
   const release = releaseAt(migration.version)
   const staging = `${release}.staging`
   const manifest = await verifyManifest(staging, migration)
@@ -122,6 +127,7 @@ export async function rehearsal(
   migration: Migration,
   directory = path.join(app, `backups/upgrade-${migration.id}-${crypto.randomUUID()}`),
 ) {
+  if ((migration.activation ?? "pair") === "release") return rehearsalRelease(migration)
   const release = releaseAt(migration.version)
   const oldRelease = releaseAt(migration.from)
   await safePath(directory)
@@ -271,6 +277,7 @@ export async function rehearsal(
 }
 
 export async function activate(migration: Migration) {
+  if ((migration.activation ?? "pair") === "release") return activateRelease(migration)
   const release = releaseAt(migration.version)
   const lock = path.join(app, "migration.lock")
   const guard = await beginOperation(app, migration)
@@ -415,8 +422,146 @@ export async function restoreOperation(migration: Migration) {
 export async function rollback(migration: Migration) {
   const unlock = await coordinator(app)
   try {
+    if ((migration.activation ?? "pair") === "release") return await restoreReleaseOperation(migration)
     await restoreOperation(migration)
   } finally {
     unlock()
   }
 }
+
+async function activateRelease(migration: Migration) {
+  const release = releaseAt(migration.version)
+  const oldRelease = releaseAt(migration.from)
+  const lock = path.join(app, "migration.lock")
+  const guard = await beginOperation(app, migration)
+  const operation = guard.operation
+  try {
+    const marker = path.join(app, "checks/upgrade-" + migration.id + "-verified.json")
+    await safePath(marker)
+    const verified = await Bun.file(marker).json()
+    assert.equal(verified.version, migration.version)
+    assert.equal(verified.release, release)
+    assert.equal(verified.manifest, await hashFile(path.join(release, "manifest.json")))
+    const settings: Settings = await Bun.file(path.join(config, "opencode.json")).json()
+    migration.assertPlugins(settings, migration)
+
+    const check = await migration.check()
+    assert(check.schema, "Release activation requires a schema check")
+    assert.equal(
+      fingerprint(live),
+      await check.schema(),
+      "Live schema differs from the candidate; stop opencode2 and use pair activation",
+    )
+
+    const snapshot = new Database(live, { readonly: true })
+    let sessions = 0
+    let messages = 0
+    try {
+      sessions = snapshot.query<{ count: number }, []>("SELECT count(*) AS count FROM session_v2").get()!.count
+      messages = snapshot.query<{ count: number }, []>("SELECT count(*) AS count FROM session_message").get()!.count
+      assert.equal(Object.values(snapshot.query("PRAGMA integrity_check").get()!)[0], "ok", "Live database is damaged")
+    } finally {
+      snapshot.close()
+    }
+
+    const installation = await Bun.file(path.join(app, "installation.json")).json()
+    const readme = await Bun.file(path.join(app, "README.md")).text()
+    await mkdir(operation.directory, { recursive: true, mode: 0o700 })
+    await switchRelease({
+      current: path.join(app, "current"),
+      oldRelease,
+      newRelease: release,
+      directory: operation.directory,
+    })
+
+    await safePath(path.join(app, "installation.json"))
+    await writeFile(
+      path.join(app, "installation.json"),
+      JSON.stringify(
+        {
+          ...installation,
+          version: migration.version,
+          phase: "installed",
+          installedAt: new Date().toISOString(),
+          release: path.relative(app, release),
+          upgradeBackup: operation.directory,
+          checks: { manifest: true, isolatedServer: true, isolatedTui: false, schemaMatched: true },
+        },
+        null,
+        2,
+      ) + "\n",
+    )
+    await safePath(path.join(app, "README.md"))
+    await writeFile(
+      path.join(app, "README.md"),
+      migration.readme(readme, {
+        directory: operation.directory,
+        version: migration.version,
+        after: { session_v2: { rows: sessions }, session_message: { rows: messages } },
+      } as unknown as Report),
+    )
+    await journal(path.join(app, "upgrade-" + migration.id + ".json"), {
+      ...operation,
+      phase: "activated",
+      mode: "release",
+      sessions,
+      messages,
+    })
+    await unlink(lock)
+    console.log(JSON.stringify({ activated: true, mode: "release", version: migration.version }))
+  } catch (error) {
+    await restoreReleaseOperation(migration)
+    throw error
+  } finally {
+    await guard.close()
+  }
+}
+
+export async function restoreReleaseOperation(migration: Migration) {
+  const release = releaseAt(migration.version)
+  const oldRelease = releaseAt(migration.from)
+  const active = await readOperation(app, migration)
+  await assertTerminalOperations(app, migration.earlier)
+  const current = await realpath(path.join(app, "current"))
+  assert(current === oldRelease || current === release, "Current release changed independently")
+  const lock = path.join(app, "migration.lock")
+  await safePath(lock)
+  if (await exists(lock)) {
+    const owner = await Bun.file(lock).json()
+    assert.equal(owner.id, active.id, "Foreign migration lock")
+    assert.equal(owner.version, migration.version, "Foreign migration lock")
+  } else await writeFile(lock, JSON.stringify(active) + "\n", { flag: "wx", mode: 0o600 })
+  const file = path.join(active.directory, "switch.json")
+  await safePath(file)
+  if (await exists(file)) {
+    await restoreRelease({
+      current: path.join(app, "current"),
+      oldRelease,
+      newRelease: release,
+      directory: active.directory,
+    })
+  } else assert.equal(current, oldRelease, "Original release is not active")
+  await journal(path.join(app, "upgrade-" + migration.id + ".json"), { ...active, phase: "restored" })
+  await unlink(lock)
+  console.log(JSON.stringify({ restored: true, mode: "release" }))
+}
+
+export async function rehearsalRelease(migration: Migration) {
+  const root = await mkdtemp(path.join(app, "checks/upgrade-" + migration.id + "-release-"))
+  const oldRelease = path.join(root, "releases", migration.from)
+  const newRelease = path.join(root, "releases", migration.version)
+  await mkdir(oldRelease, { recursive: true, mode: 0o700 })
+  await mkdir(newRelease, { recursive: true, mode: 0o700 })
+  await symlink(path.relative(root, oldRelease), path.join(root, "current"))
+  await writeFile(path.join(root, "installation.json"), JSON.stringify({ version: migration.from }) + "\n")
+  await writeFile(path.join(root, "README.md"), "Installed host: **" + migration.from + "**\n")
+  const directory = path.join(root, "operation")
+  await mkdir(directory, { mode: 0o700 })
+  await switchRelease({ current: path.join(root, "current"), oldRelease, newRelease, directory })
+  assert.equal(await realpath(path.join(root, "current")), newRelease)
+  await restoreRelease({ current: path.join(root, "current"), oldRelease, newRelease, directory })
+  assert.equal(await realpath(path.join(root, "current")), oldRelease)
+  console.log(JSON.stringify({ rehearsed: true, mode: "release", version: migration.version }))
+  return { directory, version: migration.version } as unknown as Report
+}
+
