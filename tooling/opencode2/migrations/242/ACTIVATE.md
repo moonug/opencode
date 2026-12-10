@@ -6,6 +6,8 @@
 - Кандидат 2.4.1+moonug.effect-stack.2 запечатан, верифицирован и отрепетирован
   (marker ~/.local/share/opencode2/checks/upgrade-242-verified.json).
 - Схема БД не меняется: databaseMigrations пуст.
+- На 11 декабря 2026 шаг уже активирован: current указывает на .2. Повторный
+  --activate откажется, потому что switchRelease ждёт current на .1.
 - Шаг объявлен с activation: "release": активация переключает только symlink current.
   База данных не копируется и не заменяется, opencode2 останавливать не нужно.
 
@@ -16,6 +18,16 @@
 - При несовпадении активация отказывает и требует pair-режим с остановкой.
 - Запущенные окна продолжают работать на 2.4.1+moonug.effect-stack.1.
   Новые запуски opencode2 используют 2.4.1+moonug.effect-stack.2.
+
+## Шаг 0. Репетиция (необязательно)
+
+    cd ~/projects/opencode/tooling/opencode2
+    export OPENCODE2_SOURCE_242=$HOME/projects/opencode-home-memory
+    bun main.ts --rehearse
+
+Проверяет swap и откат symlink на временном layout и совпадение fingerprint
+живой БД со схемой кандидата. installation.json, README.md и счётчики сессий
+репетиция не пишет — это делает активация.
 
 ## Шаг 1. Активация
 

@@ -19,6 +19,11 @@ test("each step declares the earlier operations it depends on", () => {
   for (const [index, migration] of migrations.entries()) expect(migration.earlier).toEqual(migrations.slice(0, index))
 })
 
+test("only schema-neutral steps activate by release swap", () => {
+  expect(migrations.find((step) => step.id === "242")?.activation).toBe("release")
+  for (const step of migrations.filter((step) => step.id !== "242")) expect(step.activation).toBeUndefined()
+})
+
 test("installed lookup finds rollback targets", () => {
   expect(installedMigration("2.2.0+moonug.plugins.1")?.id).toBe("220")
   expect(installedMigration("2.4.1+moonug.effect-stack.1")?.id).toBe("241")

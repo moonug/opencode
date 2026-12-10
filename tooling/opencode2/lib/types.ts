@@ -25,6 +25,13 @@ export type Report = {
   created: string
 }
 
+/** What a step's readme generator needs; the full pair Report is assignable to it. */
+export type ReadmeReport = {
+  directory: string
+  after: Record<string, { rows: number }>
+  migrations: number
+}
+
 export type Check = {
   verify(target: string): Promise<void>
   inspect(input: { release: string; home: string; database: string; config: string }): Promise<void>
@@ -49,7 +56,10 @@ export type Migration = {
   databaseMigrations: Array<{ id: string; sql: string | string[] }>
   /** Earlier steps whose operation records must be terminal before this one starts. */
   earlier: Migration[]
-  /** Whether activation requires the original database/release pair (false for the first step). */
+  /**
+   * Whether the original database/release pair must be checked before activation (false for the
+   * first step). Independent from activation: the first step is pair-activated without an earlier release.
+   */
   requiresPair: boolean
   /**
    * "pair" (default) backs up and swaps the database with the release, so opencode2 must be stopped.
@@ -66,7 +76,7 @@ export type Migration = {
   assertProviders?: (settings: unknown) => Promise<void>
   verifyMigration: (beforeFile: string, afterFile: string) => number
   installation?: (report: Report) => object
-  readme: (readme: string, report: Report) => string
+  readme: (readme: string, report: ReadmeReport) => string
   afterSwitch?: (release: string) => Promise<void>
   check: () => Promise<Check>
 }

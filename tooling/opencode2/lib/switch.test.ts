@@ -18,10 +18,10 @@ async function layout() {
 test("release activation swaps only the current symlink and can be restored", async () => {
   const input = await layout()
   const current = path.join(input.root, "current")
-  await switchRelease({ current, oldRelease: input.oldRelease, newRelease: input.newRelease, directory: input.directory })
+  await switchRelease({ id: "test", current, oldRelease: input.oldRelease, newRelease: input.newRelease, directory: input.directory })
   expect(await realpath(current)).toBe(input.newRelease)
   expect(JSON.parse(await readFile(path.join(input.directory, "installation.json"), "utf8")).version).toBe("1.0.0")
-  await restoreRelease({ current, oldRelease: input.oldRelease, newRelease: input.newRelease, directory: input.directory })
+  await restoreRelease({ id: "test", current, oldRelease: input.oldRelease, newRelease: input.newRelease, directory: input.directory })
   expect(await realpath(current)).toBe(input.oldRelease)
   expect(await readFile(path.join(input.root, "README.md"), "utf8")).toBe("Installed host: 1.0.0\n")
 })
@@ -29,10 +29,19 @@ test("release activation swaps only the current symlink and can be restored", as
 test("rollback refuses a release that changed independently", async () => {
   const input = await layout()
   const current = path.join(input.root, "current")
-  await switchRelease({ current, oldRelease: input.oldRelease, newRelease: input.newRelease, directory: input.directory })
+  await switchRelease({ id: "test", current, oldRelease: input.oldRelease, newRelease: input.newRelease, directory: input.directory })
   await unlink(current)
   await symlink(path.relative(input.root, path.join(input.root, "releases", "9.9.9")), current)
   await expect(
-    restoreRelease({ current, oldRelease: input.oldRelease, newRelease: input.newRelease, directory: input.directory }),
+    restoreRelease({ id: "test", current, oldRelease: input.oldRelease, newRelease: input.newRelease, directory: input.directory }),
   ).rejects.toThrow("Current release changed independently")
+})
+
+test("rollback refuses a switch journal written by another step", async () => {
+  const input = await layout()
+  const current = path.join(input.root, "current")
+  await switchRelease({ id: "test", current, oldRelease: input.oldRelease, newRelease: input.newRelease, directory: input.directory })
+  await expect(
+    restoreRelease({ id: "other", current, oldRelease: input.oldRelease, newRelease: input.newRelease, directory: input.directory }),
+  ).rejects.toThrow("Unauthorized switch journal path")
 })

@@ -37,6 +37,22 @@ test("the runtime search index does not change the fingerprint", async () => {
   expect(fingerprint(first)).toBe(fingerprint(second))
 })
 
+test("a foreign key changes the fingerprint", async () => {
+  const first = await database("a", ["CREATE TABLE note (id text PRIMARY KEY)", "CREATE TABLE tag (id text PRIMARY KEY)"], ["1"])
+  const second = await database(
+    "b",
+    ["CREATE TABLE note (id text PRIMARY KEY)", "CREATE TABLE tag (id text PRIMARY KEY, note_id text REFERENCES note(id))"],
+    ["1"],
+  )
+  expect(fingerprint(first)).not.toBe(fingerprint(second))
+})
+
+test("a strict table differs from a regular one", async () => {
+  const first = await database("a", ["CREATE TABLE note (id text PRIMARY KEY)"], ["1"])
+  const second = await database("b", ["CREATE TABLE note (id text PRIMARY KEY) STRICT"], ["1"])
+  expect(fingerprint(first)).not.toBe(fingerprint(second))
+})
+
 test("a different migration journal changes the fingerprint", async () => {
   const first = await database("a", ["CREATE TABLE note (id text PRIMARY KEY)"], ["1"])
   const second = await database("b", ["CREATE TABLE note (id text PRIMARY KEY)"], ["1", "2"])

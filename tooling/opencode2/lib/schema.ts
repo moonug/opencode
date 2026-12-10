@@ -38,6 +38,33 @@ export function fingerprint(file: string) {
         }))
         .sort((left, right) => (left.name < right.name ? -1 : 1)),
     }))
+    // Column pragmas do not expose constraint changes, and a table rebuild can keep every column.
+    const foreignKeys = tables.map((name) => ({
+      name,
+      keys: database
+        .query<
+          {
+            id: number
+            seq: number
+            table: string
+            from: string
+            to: string | null
+            on_update: string
+            on_delete: string
+            match: string
+          },
+          []
+        >("PRAGMA foreign_key_list(" + quote(name) + ")")
+        .all()
+        .sort((left, right) => left.id - right.id || left.seq - right.seq),
+    }))
+    // WITHOUT ROWID and STRICT change storage rules without changing columns.
+    const options = database
+      .query<{ name: string; wr: number; strict: number }, []>("PRAGMA table_list")
+      .all()
+      .filter((table) => !table.name.startsWith("sqlite_") && !derived(table.name))
+      .map((table) => ({ name: table.name, wr: table.wr, strict: table.strict }))
+      .sort((left, right) => (left.name < right.name ? -1 : 1))
     const indexes = tables
       .flatMap((name) =>
         database
@@ -69,7 +96,9 @@ export function fingerprint(file: string) {
       .query<{ id: string }, []>("SELECT id FROM migration ORDER BY id")
       .all()
       .map((row) => row.id)
-    return createHash("sha256").update(JSON.stringify({ columns, indexes, objects, journal })).digest("hex")
+    return createHash("sha256")
+      .update(JSON.stringify({ columns, foreignKeys, options, indexes, objects, journal }))
+      .digest("hex")
   } finally {
     database.close()
   }

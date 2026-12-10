@@ -55,6 +55,7 @@ The tooling never points at a checkout on its own. Set `OPENCODE2_SOURCE_<id>` t
 | `OPENCODE2_SOURCE_220` | step 220 build checkout |
 | `OPENCODE2_SOURCE_221` | step 221 build checkout |
 | `OPENCODE2_SOURCE_241` | step 241 build checkout, and the client used by the 220/221/241 checks |
+| `OPENCODE2_SOURCE_242` | step 242 prepare and check |
 
 Each step expects artifacts in its build checkout before `--stage`:
 

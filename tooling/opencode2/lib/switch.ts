@@ -175,6 +175,7 @@ export async function restorePair(authority: {
 // Release activation swaps only the current symlink: schema-neutral steps keep one database and
 // let running processes finish on the release they started with.
 export async function switchRelease(input: {
+  id: string
   current: string
   oldRelease: string
   newRelease: string
@@ -188,7 +189,7 @@ export async function switchRelease(input: {
   assert.equal(await realpath(input.current), input.oldRelease)
   const file = path.join(input.directory, "switch.json")
   assert(!(await exists(file)), "Switch journal already exists")
-  const next = input.current + ".upgrade-242-" + crypto.randomUUID()
+  const next = input.current + ".upgrade-" + input.id + "-" + crypto.randomUUID()
   assert(!(await exists(next)), "Switch destination already exists")
   const root = path.dirname(input.current)
   for (const name of ["installation.json", "README.md"]) {
@@ -196,6 +197,7 @@ export async function switchRelease(input: {
     await copyFile(path.join(root, name), path.join(input.directory, name), constants.COPYFILE_EXCL)
   }
   const record = {
+    id: input.id,
     current: input.current,
     oldRelease: input.oldRelease,
     newRelease: input.newRelease,
@@ -211,6 +213,7 @@ export async function switchRelease(input: {
 }
 
 export async function restoreRelease(authority: {
+  id: string
   current: string
   oldRelease: string
   newRelease: string
@@ -222,20 +225,21 @@ export async function restoreRelease(authority: {
   for (const root of [authority.oldRelease, authority.newRelease])
     assert((await stat(root)).isDirectory(), "Release directory is unavailable")
   const record = await Bun.file(file).json()
-  for (const key of ["current", "oldRelease", "newRelease", "directory"] as const)
+  for (const key of ["id", "current", "oldRelease", "newRelease", "directory"] as const)
     assert.equal(record[key], authority[key], "Unauthorized switch journal path")
   assert(["prepared", "switched", "restored"].includes(record.phase), "Invalid switch phase")
+  const prefix = authority.current + ".upgrade-" + authority.id + "-"
   assert(
     typeof record.next === "string" &&
-      record.next.startsWith(authority.current + ".upgrade-242-") &&
-      /^[A-Za-z0-9-]+$/.test(record.next.slice((authority.current + ".upgrade-242-").length)),
+      record.next.startsWith(prefix) &&
+      /^[A-Za-z0-9-]+$/.test(record.next.slice(prefix.length)),
     "Unauthorized switch temporary path",
   )
   const root = path.dirname(authority.current)
   const active = await realpath(authority.current)
   assert(active === authority.oldRelease || active === authority.newRelease, "Current release changed independently")
   if (active === authority.newRelease) {
-    const next = authority.current + ".upgrade-242-" + crypto.randomUUID()
+    const next = authority.current + ".upgrade-" + authority.id + "-" + crypto.randomUUID()
     assert(!(await exists(next)), "Switch destination already exists")
     await symlink(path.relative(root, authority.oldRelease), next)
     await rename(next, authority.current)
