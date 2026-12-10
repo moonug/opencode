@@ -207,6 +207,16 @@ describe("ConfigNormalize", () => {
     })
   })
 
+  test("keeps the home memory model selection", () => {
+    const result = normalized({ home_memory: "zai-coding-plan/glm-5.3-flash#high" })
+    expect(result.encoded.home_memory).toEqual({
+      providerID: "zai-coding-plan",
+      model: "glm-5.3-flash",
+      variant: "high",
+    })
+    expect(result.diagnostics).toEqual([])
+  })
+
   test("keeps an inline variant in legacy model references", () => {
     const result = normalized({
       small_model: "anthropic/claude-haiku-4-5#low",

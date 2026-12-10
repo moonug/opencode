@@ -7,6 +7,7 @@ import type { SessionMessage } from "@opencode/schema/session-message"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Cause, Clock, DateTime, Effect, Option, Schema, Semaphore } from "effect"
+import { Config } from "../config.js"
 import path from "path"
 import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
@@ -76,9 +77,9 @@ export const Plugin = define({
     if (Option.isSome(environment) && !environment.value.local) return
     const global = yield* Global.Service
     const fs = yield* FSUtil.Service
+    const config = yield* Config.Service
     const directory = path.join(global.data, "files")
     const skills = path.join(global.config, "skills")
-
     yield* Effect.forEach(
       [
         path.join(directory, "memory"),
@@ -110,6 +111,7 @@ export const Plugin = define({
       skills,
       home: AbsolutePath.make(global.home),
       lock: lockFor(directory),
+      config,
     }).pipe(
       Effect.catchCauseIf(
         (cause) => !Cause.hasInterrupts(cause),
@@ -134,7 +136,10 @@ function transcript(title: string, directory: string, messages: readonly Session
 }
 
 export type MaintenanceStorage = Pick<Context["storage"], "get" | "set">
-export type MaintenanceSession = Pick<Context["session"], "list" | "context" | "get" | "create" | "update" | "prompt">
+export type MaintenanceSession = Pick<
+  Context["session"],
+  "list" | "context" | "get" | "create" | "update" | "switchModel" | "prompt"
+>
 
 export function runMaintenance(deps: {
   readonly storage: MaintenanceStorage
@@ -143,6 +148,7 @@ export function runMaintenance(deps: {
   readonly skills: string
   readonly home: AbsolutePath
   readonly lock?: Semaphore.Semaphore
+  readonly config?: Config.Interface
 }) {
   const prepareMaintenanceSession = Effect.fnUntraced(function* (pending: SessionID | undefined) {
     if (pending) {
@@ -197,6 +203,24 @@ export function runMaintenance(deps: {
     // Remember an unprompted session without advancing `last` so repeated prompt failures don't orphan sessions.
     if (state.pending !== session) {
       yield* deps.storage.set(STATE, { ...state, pending: session })
+    }
+    if (deps.config) {
+      const selected = Config.latest(yield* deps.config.entries(), "home_memory")
+      if (selected)
+        yield* deps.session
+          .switchModel({
+            sessionID: session,
+            model: {
+              providerID: selected.providerID,
+              id: selected.model,
+              ...(selected.variant ? { variant: selected.variant } : {}),
+            },
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("home_memory model is not usable; using the default model", { cause }),
+            ),
+          )
     }
     yield* deps.session.prompt({
       sessionID: session,
