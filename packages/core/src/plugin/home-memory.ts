@@ -7,6 +7,7 @@ import type { SessionMessage } from "@opencode/schema/session-message"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Clock, DateTime, Effect, Option, Schema } from "effect"
+import { Config } from "../config.js"
 import path from "path"
 import { Flag } from "../flag.js"
 import { Reference } from "../reference.js"
@@ -58,6 +59,7 @@ export const Plugin = define({
     const global = yield* Global.Service
     if (path.resolve(ctx.location.directory) !== path.resolve(global.home)) return
     const fs = yield* FSUtil.Service
+    const config = yield* Config.Service
     const directory = path.join(global.data, "memory", ctx.location.project.id)
     const skills = (yield* Flag.enabled("project_overlay"))
       ? path.join(global.config, "project", ctx.location.project.id, "skills")
@@ -91,6 +93,22 @@ export const Plugin = define({
       const transcripts = yield* collect(state.last, state.session)
       if (transcripts.length === 0) return yield* ctx.storage.set(key, { ...state, last: now })
       const session = yield* existing(state.session)
+      const selected = Config.latest(yield* config.entries(), "home_memory")
+      if (selected)
+        yield* ctx.session
+          .switchModel({
+            sessionID: session,
+            model: {
+              providerID: selected.providerID,
+              id: selected.model,
+              ...(selected.variant ? { variant: selected.variant } : {}),
+            },
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("home_memory model is not usable; using the default model", { cause }),
+            ),
+          )
       yield* ctx.storage.set(key, { session, last: now })
       yield* ctx.session.prompt({
         sessionID: session,

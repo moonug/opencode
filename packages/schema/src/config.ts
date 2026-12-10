@@ -36,6 +36,10 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   default_agent: Schema.String.pipe(optional).annotate({
     description: "Default primary agent to use when no session agent is selected",
   }),
+  home_memory: ConfigModel.Selection.pipe(optional).annotate({
+    description:
+      "Model for the daily memory maintenance session in the home folder, such as \"provider/model\". Unset uses the default model",
+  }),
   update: Schema.Literals(["disable", "notify", "auto"]).pipe(optional).annotate({
     description: "Disable updates, notify when one is available, or install updates automatically",
   }),
