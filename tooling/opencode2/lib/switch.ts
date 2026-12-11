@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { constants } from "node:fs"
-import { copyFile, lstat, realpath, rename, stat, symlink } from "node:fs/promises"
+import { copyFile, lstat, realpath, rename, stat, symlink, unlink } from "node:fs/promises"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { assertClosed, assertIdle, backup, checkpoint, databaseFingerprint } from "./database"
@@ -171,3 +171,84 @@ export async function restorePair(authority: {
   await journal(file, { ...record, phase: "restored" })
   assert(isDeepStrictEqual(databaseFingerprint(record.database), record.before))
 }
+
+// Release activation swaps only the current symlink: schema-neutral steps keep one database and
+// let running processes finish on the release they started with.
+export async function switchRelease(input: {
+  id: string
+  current: string
+  oldRelease: string
+  newRelease: string
+  directory: string
+}) {
+  for (const entry of [path.dirname(input.current), input.oldRelease, input.newRelease, input.directory])
+    await safePath(entry)
+  for (const root of [input.oldRelease, input.newRelease])
+    assert((await stat(root)).isDirectory(), "Release directory is unavailable")
+  assert((await lstat(input.current)).isSymbolicLink(), "Current release must be a symlink")
+  assert.equal(await realpath(input.current), input.oldRelease)
+  const file = path.join(input.directory, "switch.json")
+  assert(!(await exists(file)), "Switch journal already exists")
+  const next = input.current + ".upgrade-" + input.id + "-" + crypto.randomUUID()
+  assert(!(await exists(next)), "Switch destination already exists")
+  const root = path.dirname(input.current)
+  for (const name of ["installation.json", "README.md"]) {
+    await safePath(path.join(root, name))
+    await copyFile(path.join(root, name), path.join(input.directory, name), constants.COPYFILE_EXCL)
+  }
+  const record = {
+    id: input.id,
+    current: input.current,
+    oldRelease: input.oldRelease,
+    newRelease: input.newRelease,
+    directory: input.directory,
+    next,
+  }
+  await journal(file, { ...record, phase: "prepared" })
+  await symlink(path.relative(root, input.newRelease), next)
+  await rename(next, input.current)
+  await journal(file, { ...record, phase: "switched" })
+  assert.equal(await realpath(input.current), input.newRelease)
+  return record
+}
+
+export async function restoreRelease(authority: {
+  id: string
+  current: string
+  oldRelease: string
+  newRelease: string
+  directory: string
+}) {
+  const file = path.join(authority.directory, "switch.json")
+  for (const entry of [authority.directory, file, path.dirname(authority.current), authority.oldRelease, authority.newRelease])
+    await safePath(entry)
+  for (const root of [authority.oldRelease, authority.newRelease])
+    assert((await stat(root)).isDirectory(), "Release directory is unavailable")
+  const record = await Bun.file(file).json()
+  for (const key of ["id", "current", "oldRelease", "newRelease", "directory"] as const)
+    assert.equal(record[key], authority[key], "Unauthorized switch journal path")
+  assert(["prepared", "switched", "restored"].includes(record.phase), "Invalid switch phase")
+  const prefix = authority.current + ".upgrade-" + authority.id + "-"
+  assert(
+    typeof record.next === "string" &&
+      record.next.startsWith(prefix) &&
+      /^[A-Za-z0-9-]+$/.test(record.next.slice(prefix.length)),
+    "Unauthorized switch temporary path",
+  )
+  const root = path.dirname(authority.current)
+  const active = await realpath(authority.current)
+  assert(active === authority.oldRelease || active === authority.newRelease, "Current release changed independently")
+  if (active === authority.newRelease) {
+    const next = authority.current + ".upgrade-" + authority.id + "-" + crypto.randomUUID()
+    assert(!(await exists(next)), "Switch destination already exists")
+    await symlink(path.relative(root, authority.oldRelease), next)
+    await rename(next, authority.current)
+    assert.equal(await realpath(authority.current), authority.oldRelease)
+  } else if (await exists(record.next)) await unlink(record.next)
+  for (const name of ["installation.json", "README.md"]) {
+    await safePath(path.join(root, name))
+    await copyFile(path.join(authority.directory, name), path.join(root, name))
+  }
+  await journal(file, { ...record, phase: "restored" })
+}
+

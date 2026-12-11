@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import path from "node:path"
 
-export type SourceID = "214" | "220" | "221" | "241"
+export type SourceID = "214" | "220" | "221" | "241" | "242"
 
 /**
  * A checkout of the sources a release was built from. The tooling never assumes
