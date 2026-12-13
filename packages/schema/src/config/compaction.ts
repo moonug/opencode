@@ -13,6 +13,12 @@ export const Percent = Schema.String.check(Schema.isPattern(/^([1-9]\d?(\.\d+)?)
 })
 export type Percent = typeof Percent.Type
 
+/** Overrides for one model, keyed `providerID/modelID`; each value replaces the global setting it names. */
+export class Model extends Schema.Class<Model>("Config.Compaction.Model")({
+  token_threshold: PositiveInt.pipe(optional),
+  context_threshold: Schema.Finite.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(1)).pipe(optional),
+}) {}
+
 export class Info extends Schema.Class<Info>("Config.Compaction")({
   auto: Schema.Boolean.pipe(optional),
   background: Schema.Boolean.pipe(optional).annotate({
@@ -26,4 +32,8 @@ export class Info extends Schema.Class<Info>("Config.Compaction")({
   }),
   token_threshold: PositiveInt.pipe(optional),
   context_threshold: Schema.Finite.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(1)).pipe(optional),
+  models: Schema.Record(Schema.String, Model).pipe(optional).annotate({
+    description:
+      'Per-model overrides keyed "providerID/modelID", such as {"relay-google/gemini-4-neon": {"token_threshold": 800000}}. A value replaces the global setting it names for that model.',
+  }),
 }) {}

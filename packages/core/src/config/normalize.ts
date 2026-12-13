@@ -454,6 +454,15 @@ function normalizeCompaction(
     )
     if (value !== undefined) result[key] = value
   }
+  if (own(input.compaction, "models")) {
+    const models = decodeEncoded(
+      ConfigCompaction.Info.fields.models,
+      input.compaction.models,
+      ["compaction", "models"],
+      diagnostics,
+    )
+    if (models !== undefined) result.models = models
+  }
   if (Object.keys(result).length || !Object.keys(input.compaction).length) encoded.compaction = result
 }
 

@@ -93,6 +93,40 @@ describe("ConfigObservers.compaction", () => {
       }),
     )
   }
+  for (const [key, global, perModel] of [
+    ["token_threshold", 20_000, 50_000],
+    ["context_threshold", 0.1, 0.5],
+  ] as const) {
+    it.effect(`overrides ${key} for one model`, () =>
+      Effect.gen(function* () {
+        const compaction = yield* SessionCompaction.Service
+        const config = yield* Config.Test
+        const bus = yield* Bus.Service
+        const due = (tokens: number) =>
+          compaction
+            .compact({ reason: "auto", context: input(tokens).context })
+            .pipe(Effect.map((outcome) => outcome.status !== "skipped"))
+        yield* config.setEntries([
+          new Document({
+            type: "document",
+            info: new Info({ compaction: new ConfigCompaction.Info({ [key]: global }) }),
+          }),
+          new Document({
+            type: "document",
+            info: new Info({
+              compaction: new ConfigCompaction.Info({
+                models: { "test-provider/test-model": new ConfigCompaction.Model({ [key]: perModel }) },
+              }),
+            }),
+          }),
+        ])
+        yield* ConfigObservers.compaction.effect(host({ event: { subscribe: () => bus.subscribe(Event.Updated) } }))
+        // The per-model value replaces the global one: both resolve to 50 000 on the test window of 100 000.
+        expect(yield* due(50_000)).toBe(false)
+        expect(yield* due(50_001)).toBe(true)
+      }),
+    )
+  }
   it.live("merges settings and reloads changed config", () =>
     Effect.gen(function* () {
       const compaction = yield* SessionCompaction.Service

@@ -64,8 +64,10 @@ export const compaction = observer({
   service: () => SessionCompaction.Service,
   apply: (compaction, loaded) =>
     compaction.transform((editor) => {
+      const models: NonNullable<SessionCompaction.Settings["models"]> = {}
       for (const entry of loaded.entries) {
         if (entry.type !== "document" || !entry.info.compaction) continue
+        Object.assign(models, entry.info.compaction.models)
         editor.configure({
           ...(entry.info.compaction.auto === undefined ? {} : { auto: entry.info.compaction.auto }),
           ...(entry.info.compaction.background === undefined ? {} : { background: entry.info.compaction.background }),
@@ -77,6 +79,7 @@ export const compaction = observer({
             ? {}
             : { context_threshold: entry.info.compaction.context_threshold }),
           ...(entry.info.compaction.keep?.tokens === undefined ? {} : { keep: entry.info.compaction.keep.tokens }),
+          ...(Object.keys(models).length === 0 ? {} : { models }),
         })
       }
     }),

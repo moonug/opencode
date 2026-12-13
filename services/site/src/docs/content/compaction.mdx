@@ -85,6 +85,9 @@ Add `compaction` to any [OpenCode configuration file](/config):
 | --- | ---: | --- |
 | `auto` | `true` | Compact automatically near the context limit, and recover once when a provider rejects a request as too long. Manual compaction always works. |
 | `background` | `true` | Write the summary ahead of time so automatic compaction doesn't wait for it. See [Background compaction](#background-compaction). |
+| `token_threshold` | unset | Compact once the conversation reaches this many tokens, whatever the window. |
+| `context_threshold` | unset | Compact once the conversation fills this share of the model's window, from 0 to 1. |
+| `models` | unset | Per-model overrides keyed `"providerID/modelID"`: `token_threshold` and `context_threshold` given here replace the global values for that model. |
 | `keep.tokens` | `15000` | Approximate recent conversation kept beside the summary. Larger values preserve more detail but leave less room for new work. |
 | `buffer` | `"15%"`, at least 16k | Share of the model's context window kept free. Automatic compaction starts once the conversation reaches the rest. Larger values compact earlier. |
 
