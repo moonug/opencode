@@ -34,6 +34,7 @@ Operation records keep their historical names (`upgrade-220.json`, `upgrade-221.
   -> 2.2.1+moonug.effect-stack.1 (241)
   -> 2.4.1+moonug.effect-stack.1 (241)
   -> 2.4.1+moonug.effect-stack.2 (242)
+  -> 2.4.1+moonug.effect-stack.3 (243)
 ```
 
 The jump between the two 2.2.1 releases covers local re-seals (`plugins.2` through `plugins.5`, `state-hash`, `cpu-cache`, `plugin-symlink`, `session-reconnect`, `agent-strings`) that were built by hand and have no recoverable checkout. They are not recorded as steps: on such a version `status` reports it as outside the recorded chain instead of guessing.
