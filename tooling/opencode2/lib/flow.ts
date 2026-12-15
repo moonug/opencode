@@ -207,7 +207,7 @@ async function rehearsalPair(
     "Additional copied JSONC configuration requires validation",
   )
   const configJSON = await hashFile(path.join(copiedConfig, "opencode.json"))
-  const settings: Settings = await Bun.file(path.join(copiedConfig, "opencode.json")).json()
+  const settings: Settings = Bun.JSONC.parse(await Bun.file(path.join(copiedConfig, "opencode.json")).text()) as Settings
   await migration.assertProviders?.(settings)
   const replacements = new Map(
     [path.join(app, "current"), oldRelease].flatMap((root) =>
@@ -327,7 +327,7 @@ export async function activate(migration: Migration) {
   const operation = guard.operation
   try {
     await assertVerifiedMarker(migration, release)
-    const settings: Settings = await Bun.file(path.join(config, "opencode.json")).json()
+    const settings: Settings = Bun.JSONC.parse(await Bun.file(path.join(config, "opencode.json")).text()) as Settings
     migration.assertPlugins(settings, migration)
     assertClosed(live)
     assertClosed(ensemble)
@@ -470,7 +470,7 @@ async function activateRelease(migration: Migration) {
   const operation = guard.operation
   try {
     await assertVerifiedMarker(migration, release)
-    const settings: Settings = await Bun.file(path.join(config, "opencode.json")).json()
+    const settings: Settings = Bun.JSONC.parse(await Bun.file(path.join(config, "opencode.json")).text()) as Settings
     migration.assertPlugins(settings, migration)
 
     const check = await migration.check()
