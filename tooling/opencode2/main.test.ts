@@ -8,11 +8,12 @@ test("recorded chain resolves the next step from each known release", () => {
   expect(nextMigration("2.2.1+moonug.effect-stack.1")?.id).toBe("241")
   expect(nextMigration("2.4.1+moonug.effect-stack.1")?.id).toBe("242")
   expect(nextMigration("2.4.1+moonug.effect-stack.2")?.id).toBe("243")
+  expect(nextMigration("2.4.1+moonug.effect-stack.3")?.id).toBe("251")
 })
 
 test("unrecorded re-seals are reported instead of guessed", () => {
   expect(nextMigration("2.2.1+moonug.plugins.1")).toBeUndefined()
-  expect(nextMigration("2.4.1+moonug.effect-stack.3")).toBeUndefined()
+  expect(nextMigration("2.5.1+moonug.1")).toBeUndefined()
 })
 
 test("each step declares the earlier operations it depends on", () => {
@@ -34,5 +35,6 @@ test("installed lookup finds rollback targets", () => {
   expect(installedMigration("2.4.1+moonug.effect-stack.1")?.id).toBe("241")
   expect(installedMigration("2.4.1+moonug.effect-stack.2")?.id).toBe("242")
   expect(installedMigration("2.4.1+moonug.effect-stack.3")?.id).toBe("243")
+  expect(installedMigration("2.5.1+moonug.1")?.id).toBe("251")
   expect(installedMigration("2.1.4+moonug.plugins.2-standalone.1")).toBeUndefined()
 })
