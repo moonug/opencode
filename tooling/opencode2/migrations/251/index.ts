@@ -412,6 +412,7 @@ export const migration: Migration = {
   databaseMigrations: migrations,
   earlier: [first, second, third, fourth, previous],
   requiresPair: true,
+  activation: "rolling",
   allowForeignPlugins: true,
   assertBaseline: (database) => {
     assert(

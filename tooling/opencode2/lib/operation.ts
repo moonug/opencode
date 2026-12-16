@@ -20,6 +20,14 @@ export async function coordinator(root: string) {
   return () => db.close()
 }
 
+export type OperationRecord = {
+  id: string
+  directory: string
+  version: string
+  phase: string
+  mode?: "pair" | "rolling"
+}
+
 export function operationFile(root: string, migration: Migration) {
   return path.join(root, `upgrade-${migration.id}.json`)
 }
@@ -38,9 +46,13 @@ export async function readOperation(root: string, migration: Migration) {
       new RegExp(`^upgrade-${migration.id}-[a-f0-9-]{36}$`).test(path.basename(active.directory)),
     "Unauthorized backup directory",
   )
-  assert(["preparing", "switching", "activated", "restored"].includes(active.phase), "Invalid operation phase")
+  assert(
+    ["preparing", "migrating", "switching", "switched", "activated", "restored"].includes(active.phase),
+    "Invalid operation phase",
+  )
+  if (active.mode !== undefined) assert(["pair", "rolling"].includes(active.mode), "Invalid operation mode")
   await safePath(active.directory)
-  return active as { id: string; directory: string; version: string; phase: string }
+  return active as OperationRecord
 }
 
 /** A half-finished earlier upgrade must be recovered before the next one starts. */
@@ -60,7 +72,7 @@ export async function assertTerminalOperations(root: string, earlier: Migration[
         new RegExp(`^upgrade-${migration.id}-[a-f0-9-]{36}$`).test(path.basename(previous.directory)),
       `Unauthorized ${path.basename(file)} backup directory`,
     )
-    assert(["activated", "restored"].includes(previous.phase), `Previous ${path.basename(file)} operation requires recovery`)
+    assert(["activated", "switched", "restored"].includes(previous.phase), `Previous ${path.basename(file)} operation requires recovery`)
   }
 }
 

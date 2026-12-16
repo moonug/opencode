@@ -8,8 +8,17 @@ import { isDeepStrictEqual } from "node:util"
 import { assertClosed, assertIdle, backup, checkpoint, databaseFingerprint, restoreSweep } from "./database"
 import { exists, hashFile, journal, safePath, tree } from "./fs"
 import { inventory, privateCopy, verifyManifest } from "./inventory"
-import { assertTerminalOperations, beginOperation, coordinator, readOperation, recoverUnswitched } from "./operation"
+import {
+  assertTerminalOperations,
+  beginOperation,
+  coordinator,
+  operationFile,
+  readOperation,
+  recoverUnswitched,
+  type OperationRecord,
+} from "./operation"
 import { app, config, ensemble, live, releaseAt, state } from "./paths"
+import { appliedMigrationIds, applyOnlineMigrations, assertRollingPreflight } from "./rolling"
 import { restorePair, restoreRelease, switchPair, switchRelease } from "./switch"
 import { fingerprint } from "./schema"
 import type { Migration, Report, Settings } from "./types"
@@ -319,6 +328,291 @@ async function rehearsalPair(
   return report
 }
 
+
+function sessionCounts(file: string) {
+  const db = new Database(file, { readonly: true })
+  try {
+    return {
+      sessions: db.query<{ count: number }, []>("SELECT count(*) AS count FROM session_v2").get()!.count,
+      messages: db.query<{ count: number }, []>("SELECT count(*) AS count FROM session_message").get()!.count,
+    }
+  } finally {
+    db.close()
+  }
+}
+
+async function releaseMigrationLock(operation: { id: string }) {
+  const lock = path.join(app, "migration.lock")
+  await safePath(lock)
+  if (!(await exists(lock))) return
+  assert.equal((await Bun.file(lock).json()).id, operation.id, "Migration lock ownership changed")
+  await unlink(lock)
+}
+
+/** Migrate the live database in place while baseline processes keep running, then swap the symlink. */
+export async function activateRolling(migration: Migration) {
+  assert.equal(activationOf(migration), "rolling", "Step has no rolling activation")
+  assert(migration.databaseMigrations.length > 0, "Rolling activation requires database migrations")
+  const release = releaseAt(migration.version)
+  const oldRelease = releaseAt(migration.from)
+  const base = path.join(app, "data/opencode")
+  const file = operationFile(app, migration)
+  const lock = path.join(app, "migration.lock")
+  await assertTerminalOperations(app, migration.earlier)
+  const unlock = await coordinator(app)
+  let operation: OperationRecord | undefined
+  let resuming = false
+  let cutoverStarted = false
+  let switched = false
+  let report: {
+    directory: string
+    candidate: string
+    oldRelease: string
+    after: { session_v2: { rows: number }; session_message: { rows: number } }
+    migrations: number
+    schema: string
+    version: string
+    phase: string
+    mode: string
+    created: string
+  } | undefined
+  try {
+    await assertVerifiedMarker(migration, release)
+    const settings: Settings = Bun.JSONC.parse(await Bun.file(path.join(config, "opencode.json")).text()) as Settings
+    migration.assertPlugins(settings, migration)
+    await verifyManifest(release, migration)
+    assert.equal(
+      (await Bun.file(path.join(oldRelease, "manifest.json")).json()).version,
+      migration.from,
+      "Original release manifest mismatch",
+    )
+
+    const active = (await exists(file)) ? await readOperation(app, migration) : undefined
+    if (
+      active &&
+      (active.phase === "migrating" || (active.phase === "preparing" && (await exists(lock))))
+    ) {
+      assert.equal(active.mode, "rolling", "Unexpected operation mode")
+      operation = active
+      resuming = true
+      if (await exists(lock)) {
+        const owner = await Bun.file(lock).json()
+        assert.equal(owner.id, active.id, "Foreign migration lock")
+        assert.equal(owner.directory, active.directory, "Foreign migration lock")
+        assert.equal(owner.version, active.version, "Foreign migration lock")
+      }
+    } else {
+      if (active?.phase === "preparing") {
+        assert(!(await exists(lock)), "Migration lock exists without a resumable operation")
+        await journal(file, { ...active, phase: "restored" })
+      } else {
+        assert(!active || active.phase === "restored", "Previous operation requires recovery")
+      }
+      assert(!(await exists(lock)), "Migration requires recovery first")
+      assert.equal(await realpath(path.join(app, "current")), oldRelease, "Unexpected original release")
+      operation = {
+        id: crypto.randomUUID(),
+        directory: path.join(app, `backups/upgrade-${migration.id}-${crypto.randomUUID()}`),
+        version: migration.version,
+        phase: "preparing",
+        mode: "rolling",
+      }
+      await safePath(operation.directory)
+      await journal(file, operation)
+    }
+
+    const current = await realpath(path.join(app, "current"))
+    assert(current === oldRelease || current === release, "Current release changed independently")
+    await assertRollingPreflight({
+      migration,
+      settings,
+      database: live,
+      data: base,
+      baseline: !resuming,
+    })
+
+    if (resuming) {
+      const reportFile = path.join(operation.directory, "report.json")
+      await safePath(reportFile)
+      report = await Bun.file(reportFile).json()
+      assert(
+        report &&
+          report.mode === "rolling" &&
+          report.version === migration.version &&
+          report.directory === operation.directory &&
+          report.oldRelease === oldRelease &&
+          typeof report.migrations === "number" &&
+          typeof report.schema === "string" &&
+          report.after?.session_v2 &&
+          report.after?.session_message,
+        "Invalid rolling rehearsal report",
+      )
+      assert.equal(
+        report.candidate,
+        path.join(operation.directory, "work/candidate.db"),
+        "Unauthorized rolling candidate database",
+      )
+      await safePath(report.candidate)
+    } else {
+      await mkdir(operation.directory, { recursive: true, mode: 0o700 })
+      await backup(live, path.join(operation.directory, "before.db"))
+      await backup(ensemble, path.join(operation.directory, "ensemble.db"))
+      for (const [source, name] of [
+        [config, "config"],
+        [state, "state"],
+      ] as const)
+        await cp(source, path.join(operation.directory, name), {
+          recursive: true,
+          force: false,
+          errorOnExist: true,
+          verbatimSymlinks: true,
+        })
+      const work = path.join(operation.directory, "work")
+      await mkdir(work, { mode: 0o700 })
+      const candidate = path.join(work, "candidate.db")
+      const before = path.join(operation.directory, "before.db")
+      await copyFile(before, candidate, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
+      const applied = await applyOnlineMigrations(candidate, migration.databaseMigrations)
+      const verified = migration.verifyMigration(before, candidate)
+      assert.equal(applied, verified, "Online migration diverged from verified candidate")
+      const schema = fingerprint(candidate)
+      const counts = sessionCounts(candidate)
+      report = {
+        directory: operation.directory,
+        candidate,
+        oldRelease,
+        after: {
+          session_v2: { rows: counts.sessions },
+          session_message: { rows: counts.messages },
+        },
+        migrations: verified,
+        schema,
+        version: migration.version,
+        phase: "rehearsed",
+        mode: "rolling",
+        created: new Date().toISOString(),
+      }
+      await journal(path.join(operation.directory, "report.json"), report)
+    }
+
+    if (current === oldRelease) {
+      await claimOperationLock(operation)
+      cutoverStarted = true
+      await journal(file, { ...operation, phase: "migrating" })
+      await applyOnlineMigrations(live, migration.databaseMigrations)
+      assert.equal(fingerprint(live), report.schema, "Live schema differs from verified candidate")
+      const switchFile = path.join(operation.directory, "switch.json")
+      await safePath(switchFile)
+      if (await exists(switchFile)) {
+        await restoreRelease({
+          id: migration.id,
+          current: path.join(app, "current"),
+          oldRelease,
+          newRelease: release,
+          directory: operation.directory,
+        })
+        await unlink(switchFile)
+      }
+      await switchRelease({
+        id: migration.id,
+        current: path.join(app, "current"),
+        oldRelease,
+        newRelease: release,
+        directory: operation.directory,
+      })
+      switched = true
+    } else {
+      await claimOperationLock(operation)
+      cutoverStarted = true
+      switched = true
+      await journal(file, { ...operation, phase: "migrating" })
+      assert.equal(fingerprint(live), report.schema, "Live schema differs from verified candidate")
+    }
+
+    await safePath(path.join(operation.directory, "installation.json"))
+    const installation = await Bun.file(path.join(operation.directory, "installation.json")).json()
+    await safePath(path.join(app, "installation.json"))
+    await journal(path.join(app, "installation.json"), {
+      ...installation,
+      version: migration.version,
+      phase: "installed",
+      installedAt: new Date().toISOString(),
+      release: path.relative(app, release),
+      upgradeBackup: operation.directory,
+      checks: { manifest: true, isolatedServer: true, isolatedTui: true, historyPreserved: true, schemaMatched: true },
+    })
+    await safePath(path.join(operation.directory, "README.md"))
+    const readme = await Bun.file(path.join(operation.directory, "README.md")).text()
+    await safePath(path.join(app, "README.md"))
+    await writeFile(path.join(app, "README.md"), migration.readme(readme, report))
+    await journal(path.join(operation.directory, "activation.json"), {
+      version: migration.version,
+      activated: new Date().toISOString(),
+      mode: "rolling",
+      backup: operation.directory,
+      migrations: report.migrations,
+      schema: report.schema,
+      sessions: report.after.session_v2.rows,
+      messages: report.after.session_message.rows,
+    })
+    await journal(file, { ...operation, phase: "switched" })
+    await releaseMigrationLock(operation)
+    console.log(
+      JSON.stringify({
+        activated: true,
+        mode: "rolling",
+        version: migration.version,
+        backup: operation.directory,
+      }),
+    )
+  } catch (error) {
+    if (operation) {
+      if (!cutoverStarted) {
+        if (!resuming) await journal(file, { ...operation, phase: "restored" })
+      } else {
+        const current = await realpath(path.join(app, "current")).catch(() => undefined)
+        let applied = 0
+        try {
+          applied = appliedMigrationIds(live, migration.databaseMigrations).length
+        } catch {}
+        if (current === oldRelease && applied === 0 && !switched) {
+          await journal(file, { ...operation, phase: "restored" })
+          await releaseMigrationLock(operation)
+        } else {
+          await journal(file, { ...operation, phase: "migrating" })
+        }
+      }
+    }
+    throw error
+  } finally {
+    unlock()
+  }
+}
+
+async function restoreRollingOperation(migration: Migration, active: OperationRecord) {
+  const release = releaseAt(migration.version)
+  const oldRelease = releaseAt(migration.from)
+  await assertTerminalOperations(app, migration.earlier)
+  const current = await realpath(path.join(app, "current"))
+  assert(current === oldRelease || current === release, "Current release changed independently")
+  const lock = await claimOperationLock(active)
+  const switchFile = path.join(active.directory, "switch.json")
+  await safePath(switchFile)
+  if (await exists(switchFile)) {
+    await restoreRelease({
+      id: migration.id,
+      current: path.join(app, "current"),
+      oldRelease,
+      newRelease: release,
+      directory: active.directory,
+    })
+  } else assert.equal(current, oldRelease, "Original release is not active")
+  await journal(operationFile(app, migration), { ...active, phase: "restored" })
+  await releaseMigrationLock(active)
+  assert(!(await exists(lock)), "Migration lock was not released")
+  console.log(JSON.stringify({ restored: true, mode: "rolling", backup: active.directory }))
+}
+
 export async function activate(migration: Migration) {
   if (activationOf(migration) === "release") return activateRelease(migration)
   const release = releaseAt(migration.version)
@@ -453,6 +747,9 @@ export async function restoreOperation(migration: Migration) {
 export async function rollback(migration: Migration) {
   const unlock = await coordinator(app)
   try {
+    const file = operationFile(app, migration)
+    const active = (await exists(file)) ? await readOperation(app, migration) : undefined
+    if (active?.mode === "rolling") return await restoreRollingOperation(migration, active)
     if (activationOf(migration) === "release") return await restoreReleaseOperation(migration)
     await restoreOperation(migration)
   } finally {

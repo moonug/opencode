@@ -21,13 +21,16 @@ test("each step declares the earlier operations it depends on", () => {
   for (const [index, migration] of migrations.entries()) expect(migration.earlier).toEqual(migrations.slice(0, index))
 })
 
-test("only schema-neutral steps activate by release swap", () => {
+test("activation modes match each step", () => {
   const release = new Set(["242", "243"])
   for (const step of migrations.filter((step) => release.has(step.id))) {
     expect(step.activation).toBe("release")
     expect(step.databaseMigrations).toEqual([])
   }
-  for (const step of migrations.filter((step) => !release.has(step.id))) expect(step.activation).toBeUndefined()
+  for (const step of migrations.filter((step) => !release.has(step.id) && step.id !== "251"))
+    expect(step.activation).toBeUndefined()
+  expect(migrations.find((step) => step.id === "251")?.activation).toBe("rolling")
+  expect(migrations.find((step) => step.id === "251")?.databaseMigrations.length).toBe(11)
 })
 
 test("installed lookup finds rollback targets", () => {

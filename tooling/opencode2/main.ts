@@ -1,12 +1,13 @@
 import assert from "node:assert/strict"
 import { realpath } from "node:fs/promises"
 import path from "node:path"
-import { activate, rehearsal, rollback, stage, verify } from "./lib/flow"
+import { activate, activateRolling, rehearsal, rollback, stage, verify } from "./lib/flow"
 import { exists } from "./lib/fs"
+import { operationFile, readOperation } from "./lib/operation"
 import { app, releaseAt } from "./lib/paths"
 import { migrations as recorded } from "./migrations"
 
-export const commands = ["status", "--stage", "--verify", "--rehearse", "--activate", "--rollback", "--upgrade"]
+export const commands = ["status", "--stage", "--verify", "--rehearse", "--activate", "--activate-rolling", "--rollback", "--upgrade"]
 
 export function nextMigration(version: string) {
   return recorded.find((migration) => migration.from === version)
@@ -65,6 +66,14 @@ async function run(command: string) {
   if (command === "--upgrade") return upgrade()
   const version = await currentVersion()
   if (command === "--rollback") {
+    const pending = nextMigration(version)
+    if (pending?.activation === "rolling") {
+      const file = operationFile(app, pending)
+      if (await exists(file)) {
+        const active = await readOperation(app, pending)
+        if (active.mode === "rolling" && ["preparing", "migrating"].includes(active.phase)) return rollback(pending)
+      }
+    }
     const installed = installedMigration(version)
     assert(installed, `No recorded migration installed at ${version}`)
     return rollback(installed)
@@ -78,6 +87,7 @@ async function run(command: string) {
   if (command === "--verify") await verify(next)
   if (command === "--rehearse") await rehearsal(next)
   if (command === "--activate") await activate(next)
+  if (command === "--activate-rolling") await activateRolling(next)
 }
 
 if (import.meta.main) {

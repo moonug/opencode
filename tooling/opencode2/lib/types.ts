@@ -5,6 +5,7 @@ export type Fingerprint = Record<string, { rows: number; sha256: string }>
 export type Settings = {
   plugins: Array<string | { package: string }>
   policies?: Array<{ action?: string; resource: string; effect?: string }>
+  experimental?: Record<string, unknown>
 }
 
 export type Report = {
@@ -64,8 +65,9 @@ export type Migration = {
   /**
    * "pair" (default) backs up and swaps the database with the release, so opencode2 must be stopped.
    * "release" swaps only the current symlink and requires an unchanged schema.
+   * "rolling" migrates the live database in place and swaps the symlink; baseline processes may keep running.
    */
-  activation?: "pair" | "release"
+  activation?: "pair" | "release" | "rolling"
   /** Whether out-of-release plugin paths may stay configured. */
   allowForeignPlugins?: boolean
   patches?: (source: { patches?: string[] }) => string[]

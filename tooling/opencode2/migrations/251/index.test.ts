@@ -4,6 +4,8 @@ import { copyFile, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { databaseFingerprint } from "../../lib/database"
+import { applyOnlineMigrations } from "../../lib/rolling"
+import { fingerprint } from "../../lib/schema"
 import { migration, migrations, verifyMigration } from "./index"
 
 const baseline = `
@@ -112,6 +114,26 @@ test("the baseline guard rejects an already migrated database", async () => {
       } finally {
         db.close()
       }
+    }
+  } finally {
+    await input.cleanup()
+  }
+})
+
+test("online SQL descriptors reproduce the verified candidate schema", async () => {
+  const input = await fixture()
+  try {
+    const online = path.join(input.directory, "online.db")
+    await copyFile(input.before, online)
+    expect(await applyOnlineMigrations(online, migrations)).toBe(11)
+    expect(verifyMigration(input.before, online)).toBe(11)
+    expect(fingerprint(online)).toBe(fingerprint(input.after))
+    const db = new Database(online, { readonly: true })
+    try {
+      expect(db.query<{ time_completed: number }, []>("SELECT time_completed FROM migration WHERE id='old'").get()!.time_completed).toBe(1)
+      expect(db.query<{ id: string }, []>("SELECT id FROM migration WHERE id >= '20261123115523_space' AND id GLOB '2026*' ORDER BY id").all().map((row) => row.id)).toEqual(migrations.map((entry) => entry.id))
+    } finally {
+      db.close()
     }
   } finally {
     await input.cleanup()

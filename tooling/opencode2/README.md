@@ -5,7 +5,7 @@ Recorded upgrade steps for the local opencode2 installation. Shared primitives l
 ## Layout
 
 - `main.ts` - reads the installed state and dispatches one recorded step.
-- `lib/` - inventory, fingerprints, operation journal, pair switch/restore, the replay flow and the per-step CLI.
+- `lib/` - inventory, fingerprints, operation journal, pair/rolling switch and restore, the replay flow and the per-step CLI.
 - `migrations/220|221|241|242|243|251/` - step descriptors, `prepare.ts`, `check.ts`, runbooks and plugin patch. Every step also runs standalone: `bun migrations/241/index.ts --stage`.
 - `install/launcher.sh` - the shell launcher fixture checked by the step 221 test.
 
@@ -18,8 +18,9 @@ bun main.ts                 # status: installed version, next step, recorded cha
 bun main.ts --stage         # stage the next recorded step
 bun main.ts --verify        # run its isolated checks and seal the release
 bun main.ts --rehearse      # rehearse on copies, including the rollback drill
-bun main.ts --activate      # switch current and the database pair
-bun main.ts --rollback      # restore the pair of the installed step
+bun main.ts --activate      # pair activation: switch current and the database pair (all processes stopped)
+bun main.ts --activate-rolling # rolling activation: online backup/verify, in-place migrations, symlink swap
+bun main.ts --rollback      # restore the pair (pair mode) or the release symlink (rolling mode)
 bun main.ts --upgrade       # stage, verify, rehearse and activate every pending step
 ```
 
@@ -44,8 +45,9 @@ The jump between the two 2.2.1 releases covers local re-seals (`plugins.2` throu
 
 - `pair` (default) backs up and swaps the database together with the release, so every opencode2 process must be stopped.
 - `release` is for schema-neutral steps: it swaps only the `current` symlink and leaves the database alone. Live sessions keep running on the previous release, and new launches use the new one. Activation refuses to run when the live schema differs from the schema the candidate creates on a fresh database.
+- `rolling` backs up the live database online, dry-runs and verifies the migration SQL on a copy, then briefly takes `migration.lock`, applies the missing migrations in place and swaps the `current` symlink. Baseline `.2/.3` processes keep running on the old release; new launches use the new one. Preflight refuses legacy `blobs`, `artifact:item:*` keys, enabled `artifacts`/`media_blob`/`all_flags`, and unknown database-holder releases or flags. Partial migration failures stay resumable from the missing journal IDs; a rolling rollback swaps the symlink back without restoring the schema, and the `before.db` backup is kept for a full offline restore.
 
-Steps 242 and 243 use `release` activation; earlier steps and step 251 (2.5.1 base jump with 11 database migrations) stay on `pair`.
+Steps 242 and 243 use `release` activation; step 251 (2.5.1 jump with 11 database migrations) uses `rolling` with pair activation as fallback. Earlier steps stay on `pair`.
 
 ## Prepare and verify
 
