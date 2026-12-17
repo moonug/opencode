@@ -344,4 +344,131 @@ describe("HomeMemoryPlugin", () => {
       expect(JSON.stringify(inbox)).toContain("Please remember my preferred test command.")
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   )
+
+  const capturePrompt = (home: string, skills: string) =>
+    Effect.gen(function* () {
+      const store = new Map<string, unknown>([["state/global", { last: 0 }]])
+      const storage: HomeMemoryPlugin.MaintenanceStorage = {
+        get: (key) => Effect.sync(() => store.get(key) as never),
+        set: (key, value) => Effect.sync(() => void store.set(key, value)),
+      }
+      const prompted: string[] = []
+      const recentID = SessionID.make("ses_prompt_recent")
+      const session = {
+        list: () =>
+          Effect.succeed({
+            data: [
+              {
+                id: recentID,
+                title: "Recent chat",
+                location: { directory: "/project" },
+                time: { updated: DateTime.makeUnsafe(Date.now() - 1_000) },
+              },
+            ],
+          }),
+        context: () =>
+          Effect.succeed([
+            SessionMessage.User.make({
+              id: SessionMessage.ID.make("msg_prompt_user"),
+              type: "user",
+              text: "Remember that I prefer concise replies.",
+              time: { created: DateTime.makeUnsafe(1_000) },
+            }),
+          ]),
+        create: () => Effect.succeed({ id: SessionID.make("ses_prompt_maint") }),
+        update: () => Effect.void,
+        prompt: ({ text }: { readonly text: string }) =>
+          Effect.sync(() => {
+            prompted.push(text)
+          }),
+      } as unknown as HomeMemoryPlugin.MaintenanceSession
+      yield* HomeMemoryPlugin.runMaintenance({
+        storage,
+        session,
+        directory: path.join(home, "memory"),
+        skills,
+        home: AbsolutePath.make(home),
+      })
+      return prompted[0]
+    })
+
+  it.live("loads the personal sleep policy and resolves only existing allowed skills", () =>
+    Effect.gen(function* () {
+      const root = yield* tmpdirScoped()
+      const personal = path.join(root.path, "projects", "arcadia", "junk", "moonug", "personal")
+      const skills = path.join(root.path, "skills")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(personal, { recursive: true })
+        await fs.mkdir(path.join(skills, "allowed"), { recursive: true })
+        await fs.mkdir(path.join(skills, "other"), { recursive: true })
+        await fs.writeFile(path.join(personal, "sleep.md"), "POLICY_FROM_FILE\n\nUse the supplied list.\n")
+        await fs.writeFile(path.join(personal, "sleep-skills.txt"), "allowed\nmissing\n")
+        await fs.writeFile(path.join(skills, "allowed", "SKILL.md"), "allowed skill\n")
+        await fs.writeFile(path.join(skills, "other", "SKILL.md"), "other skill\n")
+      })
+      const prompt = yield* capturePrompt(root.path, skills)
+      expect(prompt).toContain("POLICY_FROM_FILE")
+      expect(prompt).toContain(`Workspace: ${path.join(root.path, "memory")}`)
+      expect(prompt).toContain(`Skills directory: ${skills}`)
+      expect(prompt).toContain(`- allowed: ${path.join(skills, "allowed", "SKILL.md")}`)
+      expect(prompt).not.toContain(path.join(skills, "other", "SKILL.md"))
+      expect(prompt).not.toContain("missing")
+      const conversations = prompt.slice(prompt.indexOf("<conversations>"))
+      expect(conversations).toContain('id="ses_prompt_recent"')
+      expect(conversations).toContain('updated="')
+      expect(conversations).toContain("Remember that I prefer concise replies.")
+      expect(conversations).not.toContain("POLICY_FROM_FILE")
+    }),
+  )
+
+  it.live("falls back to memory-only maintenance when the personal policy is missing", () =>
+    Effect.gen(function* () {
+      const root = yield* tmpdirScoped()
+      const personal = path.join(root.path, "projects", "arcadia", "junk", "moonug", "personal")
+      const skills = path.join(root.path, "skills")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(personal, { recursive: true })
+        await fs.mkdir(path.join(skills, "allowed"), { recursive: true })
+        await fs.writeFile(path.join(personal, "sleep-skills.txt"), "allowed\n")
+        await fs.writeFile(path.join(skills, "allowed", "SKILL.md"), "allowed skill\n")
+      })
+      const prompt = yield* capturePrompt(root.path, skills)
+      expect(prompt).toContain("fallback mode")
+      expect(prompt).toContain("do not create or edit skills")
+      expect(prompt).not.toContain(path.join(skills, "allowed", "SKILL.md"))
+      expect(prompt).toContain("Remember that I prefer concise replies.")
+    }),
+  )
+
+  it.live("treats a malformed skill list as empty and rejects escaping skill paths", () =>
+    Effect.gen(function* () {
+      const root = yield* tmpdirScoped()
+      const personal = path.join(root.path, "projects", "arcadia", "junk", "moonug", "personal")
+      const skills = path.join(root.path, "skills")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(personal, { recursive: true })
+        await fs.mkdir(path.join(skills, "allowed"), { recursive: true })
+        await fs.writeFile(path.join(personal, "sleep.md"), "POLICY_WITH_BAD_SKILLS\n")
+        await fs.writeFile(path.join(personal, "sleep-skills.txt"), "allowed\n../escape\n")
+        await fs.writeFile(path.join(skills, "allowed", "SKILL.md"), "allowed skill\n")
+      })
+      const malformed = yield* capturePrompt(root.path, skills)
+      expect(malformed).toContain("POLICY_WITH_BAD_SKILLS")
+      expect(malformed).toContain("Allowed personal skills:\n- none")
+      expect(malformed).not.toContain(path.join(skills, "allowed", "SKILL.md"))
+      if (process.platform === "win32") return
+
+      // Symlinks may require privileges on Windows; the containment check is platform-independent.
+      const outside = path.join(root.path, "outside.md")
+      yield* Effect.promise(async () => {
+        await fs.writeFile(outside, "outside skill\n")
+        await fs.rm(path.join(skills, "allowed", "SKILL.md"))
+        await fs.symlink(outside, path.join(skills, "allowed", "SKILL.md"))
+        await fs.writeFile(path.join(personal, "sleep-skills.txt"), "allowed\n")
+      })
+      const escaped = yield* capturePrompt(root.path, skills)
+      expect(escaped).toContain("Allowed personal skills:\n- none")
+      expect(escaped).not.toContain(outside)
+    }),
+  )
 })

@@ -7,6 +7,7 @@ import type { SessionMessage } from "@opencode/schema/session-message"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Cause, Clock, DateTime, Effect, Option, Schema, Semaphore } from "effect"
+import { readFile, realpath, stat } from "node:fs/promises"
 import { Config } from "../config.js"
 import path from "path"
 import { Environment } from "../environment/index.js"
@@ -50,20 +51,84 @@ const description = (directory: string, skills: string) =>
     "Read, write, reorganize and delete anything in it whenever it helps. Keep files small and well named so grep finds them. Don't use it for throwaway scratch work.",
   ].join("\n")
 
-const maintenance = (
+type AllowedSkill = { readonly name: string; readonly path: string }
+
+const attempt = <A>(run: () => Promise<A>) =>
+  Effect.tryPromise({ try: run, catch: (cause) => cause }).pipe(Effect.orElseSucceed(() => undefined))
+
+const parseSkillList = (text: string | undefined) => {
+  if (!text) return []
+  const body = text.replace(/\r?\n$/, "")
+  if (!body) return []
+  const names = body.split(/\r?\n/)
+  if (!names.every((name) => /^[a-z0-9][a-z0-9-]*$/.test(name))) return []
+  return [...new Set(names)]
+}
+
+const allowedSkills = (personal: string, skills: string) =>
+  Effect.gen(function* () {
+    const names = parseSkillList(yield* attempt(() => readFile(path.join(personal, "sleep-skills.txt"), "utf8")))
+    if (names.length === 0) return []
+    const root = yield* attempt(() => realpath(skills))
+    if (!root) return []
+    const resolved = yield* Effect.forEach(
+      names,
+      (name) => {
+        const file = path.join(root, name, "SKILL.md")
+        return Effect.gen(function* () {
+          const real = yield* attempt(() => realpath(file))
+          if (!real || !FSUtil.contains(root, real)) return undefined
+          const info = yield* attempt(() => stat(real))
+          if (!info?.isFile()) return undefined
+          return { name, path: real }
+        })
+      },
+      { concurrency: "unbounded" },
+    )
+    return resolved.filter((item): item is AllowedSkill => item !== undefined)
+  })
+
+const loadMaintenanceInput = (home: AbsolutePath, skills: string) =>
+  Effect.gen(function* () {
+    const personal = path.join(home, "projects", "arcadia", "junk", "moonug", "personal")
+    const raw = yield* attempt(() => readFile(path.join(personal, "sleep.md"), "utf8"))
+    const policy = raw?.trim()
+    if (!policy) return { policy: undefined, allowed: [] as AllowedSkill[] }
+    const allowed = yield* allowedSkills(personal, skills)
+    return { policy, allowed }
+  })
+
+const policyPrompt = (
   directory: string,
   skills: string,
+  policy: string,
+  allowed: readonly AllowedSkill[],
   transcripts: string,
-) => `Daily maintenance of your personal workspace. Nobody is watching; don't ask questions.
+) => `${policy}
 
-Your personal workspace is ${directory}, with memory/ (including memory/projects/<name>/ for notes that only apply to one project), docs/ and scripts/ folders, plus the skills you wrote for the user in ${skills}, one per <name>/SKILL.md, which load automatically. Below are the conversations the user had since the last run (user and assistant text only, long messages cut).
+Workspace: ${directory}
+Skills directory: ${skills}
+Allowed personal skills:
+${
+  allowed.length === 0
+    ? "- none"
+    : allowed.map((skill) => `- ${skill.name}: ${skill.path}`).join("\n")
+}
 
-1. Pick up anything worth remembering that isn't saved yet: preferences, facts about the user and the people and things in their life, decisions, corrections, recurring tasks. Put details that only apply to one project in memory/projects/<name>/, a folder named after the project; each conversation's directory tells you which project it came from. Skip one-off details and anything already saved.
-2. Update what changed and delete what's stale or wrong.
-3. Reorganize: merge duplicates, split files that grew too big, rename unclear files, keep the layout easy to grep.
-4. Keep skills accurate and working: fix steps, paths and commands that changed, and turn recurring workflows into skills.
+<conversations>
+${transcripts}
+</conversations>`
 
-Work only inside ${directory} and ${skills}. Finish with a short summary of what you added, changed and removed.
+const fallbackPrompt = (directory: string, skills: string, transcripts: string) =>
+  `Daily maintenance of your personal workspace. Nobody is watching; don't ask questions.
+
+Your personal workspace is ${directory}, with memory/ (including memory/projects/<name>/ for notes that only apply to one project), docs/ and scripts/ folders. The local skills directory is ${skills}; do not edit it in this fallback mode. Below are the conversations the user had since the last run (user and assistant text only, long messages cut).
+
+1. Pick up facts and explicit corrections worth remembering that are not saved yet: preferences, decisions and corrections, and facts about the people and things in their life. Put details that only apply to one project in memory/projects/<name>/, a folder named after the project; each conversation's directory tells you which project it came from. Skip one-off details and anything already saved.
+2. Update what changed and delete what is clearly stale or wrong. Do not add uncertain guesses, task logs, temporary statuses or repeated summaries.
+3. Write only memory notes; do not create or edit skills, proposals, AGENTS.md, conventions or unrelated files. Do not run workflow commands, send messages, commit or push.
+
+Finish with a short Russian summary of what you added, changed and removed, or 'Без изменений'.
 
 <conversations>
 ${transcripts}
@@ -123,7 +188,13 @@ export const Plugin = define({
   }),
 })
 
-function transcript(title: string, directory: string, messages: readonly SessionMessage.Info[]) {
+function transcript(
+  id: string,
+  title: string,
+  directory: string,
+  updated: string,
+  messages: readonly SessionMessage.Info[],
+) {
   const lines = messages.flatMap((message) => {
     if (message.type === "user") return [`user: ${cut(message.text)}`]
     if (message.type !== "assistant") return []
@@ -132,7 +203,7 @@ function transcript(title: string, directory: string, messages: readonly Session
   })
   if (!lines.some((line) => line.startsWith("user: "))) return ""
   const body = lines.join("\n")
-  return `<conversation title="${title.replaceAll('"', "'")}" directory="${directory.replaceAll('"', "'")}">\n${body.length > SESSION_LIMIT ? body.slice(-SESSION_LIMIT) : body}\n</conversation>`
+  return `<conversation id="${id}" title="${title.replaceAll('"', "'")}" directory="${directory.replaceAll('"', "'")}" updated="${updated}">\n${body.length > SESSION_LIMIT ? body.slice(-SESSION_LIMIT) : body}\n</conversation>`
 }
 
 export type MaintenanceStorage = Pick<Context["storage"], "get" | "set">
@@ -181,7 +252,15 @@ export function runMaintenance(deps: {
     )
     const sections = yield* Effect.forEach(recent, (session) =>
       deps.session.context({ sessionID: session.id }).pipe(
-        Effect.map((messages) => transcript(session.title ?? session.id, session.location.directory, messages)),
+        Effect.map((messages) =>
+          transcript(
+            session.id,
+            session.title ?? session.id,
+            session.location.directory,
+            DateTime.formatIso(session.time.updated),
+            messages,
+          ),
+        ),
         Effect.orElseSucceed(() => ""),
       ),
     )
@@ -199,6 +278,7 @@ export function runMaintenance(deps: {
     if (now - state.last < DAY) return
     const transcripts = yield* collect(state.last, state.session)
     if (transcripts.length === 0) return yield* deps.storage.set(STATE, { ...state, last: now })
+    const input = yield* loadMaintenanceInput(deps.home, deps.skills)
     const session = yield* prepareMaintenanceSession(state.pending)
     // Remember an unprompted session without advancing `last` so repeated prompt failures don't orphan sessions.
     if (state.pending !== session) {
@@ -222,9 +302,12 @@ export function runMaintenance(deps: {
             ),
           )
     }
+    const text = input.policy
+      ? policyPrompt(deps.directory, deps.skills, input.policy, input.allowed, transcripts)
+      : fallbackPrompt(deps.directory, deps.skills, transcripts)
     yield* deps.session.prompt({
       sessionID: session,
-      text: maintenance(deps.directory, deps.skills, transcripts),
+      text,
       delivery: "queue",
     })
     // Commit the watermark and clear pending only after the prompt is accepted.
