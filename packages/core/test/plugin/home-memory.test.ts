@@ -345,9 +345,17 @@ describe("HomeMemoryPlugin", () => {
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   )
 
-  const capturePrompt = (home: string, skills: string) =>
+  const capturePrompt = (
+    home: string,
+    skills: string,
+    options?: {
+      readonly profile?: string
+      readonly policyDir?: string
+      readonly store?: Map<string, unknown>
+    },
+  ) =>
     Effect.gen(function* () {
-      const store = new Map<string, unknown>([["state/global", { last: 0 }]])
+      const store = options?.store ?? new Map<string, unknown>([["state/global", { last: 0 }]])
       const storage: HomeMemoryPlugin.MaintenanceStorage = {
         get: (key) => Effect.sync(() => store.get(key) as never),
         set: (key, value) => Effect.sync(() => void store.set(key, value)),
@@ -388,6 +396,8 @@ describe("HomeMemoryPlugin", () => {
         directory: path.join(home, "memory"),
         skills,
         home: AbsolutePath.make(home),
+        profile: options?.profile,
+        policyDir: options?.policyDir,
       })
       return prompted[0]
     })
@@ -437,6 +447,58 @@ describe("HomeMemoryPlugin", () => {
       expect(prompt).toContain("do not create or edit skills")
       expect(prompt).not.toContain(path.join(skills, "allowed", "SKILL.md"))
       expect(prompt).toContain("Remember that I prefer concise replies.")
+    }),
+  )
+
+  it.live("reads the sleep policy from the profile directory and keeps a separate watermark per profile", () =>
+    Effect.gen(function* () {
+      const root = yield* tmpdirScoped()
+      const legacy = path.join(root.path, "projects", "arcadia", "junk", "moonug", "personal")
+      const profileDir = path.join(root.path, "profiles", "work", "personal")
+      const skills = path.join(root.path, "skills")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(legacy, { recursive: true })
+        await fs.mkdir(profileDir, { recursive: true })
+        await fs.mkdir(path.join(skills, "allowed"), { recursive: true })
+        await fs.writeFile(path.join(legacy, "sleep.md"), "LEGACY_POLICY\n")
+        await fs.writeFile(path.join(profileDir, "sleep.md"), "PROFILE_POLICY\n")
+        await fs.writeFile(path.join(profileDir, "sleep-skills.txt"), "allowed\n")
+        await fs.writeFile(path.join(skills, "allowed", "SKILL.md"), "allowed skill\n")
+      })
+      const store = new Map<string, unknown>([
+        ["state/global", { last: 0 }],
+        ["state/profile/work", { last: 0 }],
+      ])
+      const prompt = yield* capturePrompt(root.path, skills, {
+        profile: "work",
+        policyDir: profileDir,
+        store,
+      })
+      expect(prompt).toContain("PROFILE_POLICY")
+      expect(prompt).not.toContain("LEGACY_POLICY")
+      expect(store.has("state/global")).toBe(true)
+      expect(store.get("state/profile/work")).toMatchObject({
+        session: "ses_prompt_maint",
+      })
+      expect(store.get("state/global")).toEqual({ last: 0 })
+    }),
+  )
+
+  it.live("fails maintenance without writing when the profile policy directory is invalid", () =>
+    Effect.gen(function* () {
+      const root = yield* tmpdirScoped()
+      const skills = path.join(root.path, "skills")
+      yield* Effect.promise(() => fs.mkdir(skills, { recursive: true }))
+      const store = new Map<string, unknown>([["state/profile/work", { last: 0 }]])
+      const result = yield* Effect.exit(
+        capturePrompt(root.path, skills, {
+          profile: "work",
+          policyDir: path.join(root.path, "missing-profile"),
+          store,
+        }),
+      )
+      expect(result._tag).toBe("Failure")
+      expect(store).toEqual(new Map([["state/profile/work", { last: 0 }]]))
     }),
   )
 

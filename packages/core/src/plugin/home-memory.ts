@@ -88,9 +88,29 @@ const allowedSkills = (personal: string, skills: string) =>
     return resolved.filter((item): item is AllowedSkill => item !== undefined)
   })
 
-const loadMaintenanceInput = (home: AbsolutePath, skills: string) =>
+const profileContext = (profile?: string, policyDir?: string) =>
   Effect.gen(function* () {
-    const personal = path.join(home, "projects", "arcadia", "junk", "moonug", "personal")
+    const id = profile?.trim()
+    if (id && !/^[a-z0-9][a-z0-9-]*$/.test(id)) {
+      return yield* Effect.fail(new Error(`invalid home memory profile: ${id}`))
+    }
+    const directory = policyDir?.trim()
+    if (id && !directory) return yield* Effect.fail(new Error("home memory profile has no policy directory"))
+    if (directory) {
+      const info = yield* Effect.tryPromise({
+        try: () => stat(directory),
+        catch: (cause) => new Error(`home memory policy directory is not accessible: ${directory}`, { cause }),
+      })
+      if (!info.isDirectory()) {
+        return yield* Effect.fail(new Error(`home memory policy path is not a directory: ${directory}`))
+      }
+    }
+    return { stateKey: id ? `state/profile/${id}` : STATE, policyDir: directory }
+  })
+
+const loadMaintenanceInput = (home: AbsolutePath, skills: string, policyDir?: string) =>
+  Effect.gen(function* () {
+    const personal = policyDir || path.join(home, "projects", "arcadia", "junk", "moonug", "personal")
     const raw = yield* attempt(() => readFile(path.join(personal, "sleep.md"), "utf8"))
     const policy = raw?.trim()
     if (!policy) return { policy: undefined, allowed: [] as AllowedSkill[] }
@@ -175,6 +195,8 @@ export const Plugin = define({
       directory,
       skills,
       home: AbsolutePath.make(global.home),
+      profile: process.env.OPENCODE_PROFILE,
+      policyDir: process.env.OPENCODE_HOME_MEMORY_POLICY_DIR,
       lock: lockFor(directory),
       config,
     }).pipe(
@@ -218,6 +240,8 @@ export function runMaintenance(deps: {
   readonly directory: string
   readonly skills: string
   readonly home: AbsolutePath
+  readonly profile?: string
+  readonly policyDir?: string
   readonly lock?: Semaphore.Semaphore
   readonly config?: Config.Interface
 }) {
@@ -271,18 +295,20 @@ export function runMaintenance(deps: {
   })
 
   const body = Effect.gen(function* () {
+    const context = yield* profileContext(deps.profile, deps.policyDir)
+    const key = context.stateKey
     const now = yield* Clock.currentTimeMillis
-    const state = decodeState(yield* deps.storage.get(STATE)).pipe(Option.getOrUndefined)
+    const state = decodeState(yield* deps.storage.get(key)).pipe(Option.getOrUndefined)
     // The first run only marks where to start, since there's nothing to maintain yet.
-    if (!state) return yield* deps.storage.set(STATE, { last: now })
+    if (!state) return yield* deps.storage.set(key, { last: now })
     if (now - state.last < DAY) return
     const transcripts = yield* collect(state.last, state.session)
-    if (transcripts.length === 0) return yield* deps.storage.set(STATE, { ...state, last: now })
-    const input = yield* loadMaintenanceInput(deps.home, deps.skills)
+    if (transcripts.length === 0) return yield* deps.storage.set(key, { ...state, last: now })
+    const input = yield* loadMaintenanceInput(deps.home, deps.skills, context.policyDir)
     const session = yield* prepareMaintenanceSession(state.pending)
     // Remember an unprompted session without advancing `last` so repeated prompt failures don't orphan sessions.
     if (state.pending !== session) {
-      yield* deps.storage.set(STATE, { ...state, pending: session })
+      yield* deps.storage.set(key, { ...state, pending: session })
     }
     if (deps.config) {
       const selected = Config.latest(yield* deps.config.entries(), "home_memory")
@@ -311,7 +337,7 @@ export function runMaintenance(deps: {
       delivery: "queue",
     })
     // Commit the watermark and clear pending only after the prompt is accepted.
-    yield* deps.storage.set(STATE, { session, last: now })
+    yield* deps.storage.set(key, { session, last: now })
   })
 
   return deps.lock ? deps.lock.withPermit(body) : body
