@@ -6,7 +6,7 @@ Recorded upgrade steps for the local opencode2 installation. Shared primitives l
 
 - `main.ts` - reads the installed state and dispatches one recorded step.
 - `lib/` - inventory, fingerprints, operation journal, pair/rolling switch and restore, the replay flow and the per-step CLI.
-- `migrations/220|221|241|242|243|251/` - step descriptors, `prepare.ts`, `check.ts`, runbooks and plugin patch. Every step also runs standalone: `bun migrations/241/index.ts --stage`.
+- `migrations/220|221|241|242|243|251|252/` - step descriptors, `prepare.ts`, `check.ts`, runbooks and plugin patch. Every step also runs standalone: `bun migrations/241/index.ts --stage`.
 - `install/launcher.sh` - the shell launcher fixture checked by the step 221 test.
 
 ## State model
@@ -37,6 +37,7 @@ Operation records keep their historical names (`upgrade-220.json`, `upgrade-221.
   -> 2.4.1+moonug.effect-stack.2 (242)
   -> 2.4.1+moonug.effect-stack.3 (243)
   -> 2.5.1+moonug.1              (251)
+  -> 2.5.1+moonug.2              (252)
 ```
 
 The jump between the two 2.2.1 releases covers local re-seals (`plugins.2` through `plugins.5`, `state-hash`, `cpu-cache`, `plugin-symlink`, `session-reconnect`, `agent-strings`) that were built by hand and have no recoverable checkout. They are not recorded as steps: on such a version `status` reports it as outside the recorded chain instead of guessing.
@@ -47,7 +48,7 @@ The jump between the two 2.2.1 releases covers local re-seals (`plugins.2` throu
 - `release` is for schema-neutral steps: it swaps only the `current` symlink and leaves the database alone. Live sessions keep running on the previous release, and new launches use the new one. Activation refuses to run when the live schema differs from the schema the candidate creates on a fresh database.
 - `rolling` backs up the live database online, dry-runs and verifies the migration SQL on a copy, then briefly takes `migration.lock`, applies the missing migrations in place and swaps the `current` symlink. Baseline `.2/.3` processes keep running on the old release; new launches use the new one. Preflight refuses legacy `blobs`, `artifact:item:*` keys, enabled `artifacts`/`media_blob`/`all_flags`, and unknown database-holder releases or flags. Partial migration failures stay resumable from the missing journal IDs; a rolling rollback swaps the symlink back without restoring the schema, and the `before.db` backup is kept for a full offline restore.
 
-Steps 242 and 243 use `release` activation; step 251 (2.5.1 jump with 11 database migrations) uses `rolling` with pair activation as fallback. Earlier steps stay on `pair`.
+Steps 242, 243 and 252 use `release` activation; step 251 (2.5.1 jump with 11 database migrations) uses `rolling` with pair activation as fallback. Earlier steps stay on `pair`.
 
 ## Prepare and verify
 
@@ -61,6 +62,7 @@ The tooling never points at a checkout on its own. Set `OPENCODE2_SOURCE_<id>` t
 | `OPENCODE2_SOURCE_241` | step 241 build checkout, and the client used by the 220/221/241 checks |
 | `OPENCODE2_SOURCE_242` | step 242 prepare and check |
 | `OPENCODE2_SOURCE_251` | step 251 prepare, check and activation |
+| `OPENCODE2_SOURCE_252` | step 252 prepare, check and activation |
 
 Each step expects artifacts in its build checkout before `--stage`:
 
