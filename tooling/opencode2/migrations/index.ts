@@ -5,5 +5,6 @@ import { migration as fourth } from "./242"
 import { migration as fifth } from "./243"
 import { migration as sixth } from "./251"
 import { migration as seventh } from "./252"
+import { migration as eighth } from "./253"
 
-export const migrations = [first, second, third, fourth, fifth, sixth, seventh]
+export const migrations = [first, second, third, fourth, fifth, sixth, seventh, eighth]
