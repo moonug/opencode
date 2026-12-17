@@ -25,7 +25,7 @@ export type OperationRecord = {
   directory: string
   version: string
   phase: string
-  mode?: "pair" | "rolling"
+  mode?: "pair" | "rolling" | "release"
 }
 
 export function operationFile(root: string, migration: Migration) {
@@ -50,7 +50,7 @@ export async function readOperation(root: string, migration: Migration) {
     ["preparing", "migrating", "switching", "switched", "activated", "restored"].includes(active.phase),
     "Invalid operation phase",
   )
-  if (active.mode !== undefined) assert(["pair", "rolling"].includes(active.mode), "Invalid operation mode")
+  if (active.mode !== undefined) assert(["pair", "rolling", "release"].includes(active.mode), "Invalid operation mode")
   await safePath(active.directory)
   return active as OperationRecord
 }
