@@ -82,6 +82,8 @@ export const Options = Schema.Struct({
   system: Schema.optional(Schema.Union([Schema.Boolean, Schema.String])),
   // false skips ~/.claude and project .claude dirs.
   claude: Schema.optional(Schema.Boolean),
+  // false skips home-level ~/.claude and ~/.agents compatibility roots while keeping project ones.
+  compatibility: Schema.optional(Schema.Boolean),
   file: Schema.optional(Schema.String),
   content: Schema.optional(Schema.String),
   debounce: Schema.optional(Schema.DurationFromString),

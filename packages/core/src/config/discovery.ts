@@ -172,13 +172,13 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
         ? []
         : [
             ...new Set([
-              ...(globalEnabled ? [globalClaudeDirectory] : []),
+              ...(globalEnabled && options?.compatibility !== false ? [globalClaudeDirectory] : []),
               ...visible.filter((item) => path.basename(item) === ".claude").toReversed(),
             ]),
           ],
     agents: [
       ...new Set([
-        ...(globalEnabled ? [globalAgentsDirectory] : []),
+        ...(globalEnabled && options?.compatibility !== false ? [globalAgentsDirectory] : []),
         ...visible.filter((item) => path.basename(item) === ".agents").toReversed(),
       ]),
     ],
