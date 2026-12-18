@@ -115,6 +115,7 @@ import { BrowserTunnelGateway } from "../experimental/browser-tunnel.js"
 import { CommandPlugin } from "./command.js"
 import { IdentityPlugin } from "./identity.js"
 import { ForkNoticePlugin } from "./fork-notice.js"
+import { HomeGroupPlugin } from "./home-group.js"
 import { HomeMemoryPlugin } from "./home-memory.js"
 import { PlanPlugin } from "./plan.js"
 import { GoalPlugin } from "./goal.js"
@@ -279,6 +280,7 @@ const post = [
   ConfigObservers.toolOutput,
   ConfigSkillPlugin.CompatibilityPlugin,
   ConfigSkillPlugin.Plugin,
+  HomeGroupPlugin.Plugin,
   McpSkillPlugin.Plugin,
   ConfigIdentityPlugin.Plugin,
   ConfigProviderPlugin.Plugin,

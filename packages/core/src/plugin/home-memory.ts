@@ -3,6 +3,7 @@ export * as HomeMemoryPlugin from "./home-memory.js"
 import { define, type Context } from "@opencode/plugin/effect/plugin"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { SessionID } from "@opencode/schema/session-id"
+import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
@@ -13,6 +14,7 @@ import path from "path"
 import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
 import { Reference } from "../reference.js"
+import { HomeGroups } from "./home-groups.js"
 
 const STATE = "state/global"
 const DAY = 24 * 60 * 60 * 1000
@@ -65,30 +67,36 @@ const parseSkillList = (text: string | undefined) => {
   return [...new Set(names)]
 }
 
-const allowedSkills = (personal: string, skills: string) =>
+const allowedSkills = (personal: string, roots: readonly string[]) =>
   Effect.gen(function* () {
     const names = parseSkillList(yield* attempt(() => readFile(path.join(personal, "sleep-skills.txt"), "utf8")))
     if (names.length === 0) return []
-    const root = yield* attempt(() => realpath(skills))
-    if (!root) return []
+    const resolvedRoots: string[] = []
+    for (const root of roots) {
+      const resolved = yield* attempt(() => realpath(root))
+      if (resolved) resolvedRoots.push(resolved)
+    }
+    if (resolvedRoots.length === 0) return []
     const resolved = yield* Effect.forEach(
       names,
-      (name) => {
-        const file = path.join(root, name, "SKILL.md")
-        return Effect.gen(function* () {
-          const real = yield* attempt(() => realpath(file))
-          if (!real || !FSUtil.contains(root, real)) return undefined
-          const info = yield* attempt(() => stat(real))
-          if (!info?.isFile()) return undefined
-          return { name, path: real }
-        })
-      },
+      (name) =>
+        Effect.gen(function* () {
+          for (const root of resolvedRoots) {
+            const file = path.join(root, name, "SKILL.md")
+            const real = yield* attempt(() => realpath(file))
+            if (!real || !FSUtil.contains(root, real)) continue
+            const info = yield* attempt(() => stat(real))
+            if (!info?.isFile()) continue
+            return { name, path: real }
+          }
+          return undefined
+        }),
       { concurrency: "unbounded" },
     )
     return resolved.filter((item): item is AllowedSkill => item !== undefined)
   })
 
-const profileContext = (profile?: string, policyDir?: string) =>
+const workspaceContext = (profile?: string, stateKey?: string, policyDir?: string) =>
   Effect.gen(function* () {
     const id = profile?.trim()
     if (id && !/^[a-z0-9][a-z0-9-]*$/.test(id)) {
@@ -105,16 +113,21 @@ const profileContext = (profile?: string, policyDir?: string) =>
         return yield* Effect.fail(new Error(`home memory policy path is not a directory: ${directory}`))
       }
     }
-    return { stateKey: id ? `state/profile/${id}` : STATE, policyDir: directory }
+    return { stateKey: stateKey?.trim() || (id ? `state/profile/${id}` : STATE), policyDir: directory }
   })
 
-const loadMaintenanceInput = (home: AbsolutePath, skills: string, policyDir?: string) =>
+const loadMaintenanceInput = (
+  home: AbsolutePath,
+  skills: string,
+  policyDir?: string,
+  skillRoots?: readonly string[],
+) =>
   Effect.gen(function* () {
     const personal = policyDir || path.join(home, "projects", "arcadia", "junk", "moonug", "personal")
     const raw = yield* attempt(() => readFile(path.join(personal, "sleep.md"), "utf8"))
     const policy = raw?.trim()
     if (!policy) return { policy: undefined, allowed: [] as AllowedSkill[] }
-    const allowed = yield* allowedSkills(personal, skills)
+    const allowed = yield* allowedSkills(personal, skillRoots ?? [skills])
     return { policy, allowed }
   })
 
@@ -163,8 +176,12 @@ export const Plugin = define({
     const global = yield* Global.Service
     const fs = yield* FSUtil.Service
     const config = yield* Config.Service
-    const directory = path.join(global.data, "files")
-    const skills = path.join(global.config, "skills")
+    const registry = yield* Effect.sync(() =>
+      HomeGroups.loadHomeRegistry({ home: global.home, data: global.data, config: global.config }),
+    )
+    const workspace = HomeGroups.resolveWorkspace(registry, ctx.location.directory)
+    const directory = workspace.directory
+    const skills = workspace.skills
     yield* Effect.forEach(
       [
         path.join(directory, "memory"),
@@ -194,10 +211,13 @@ export const Plugin = define({
       session: ctx.session,
       directory,
       skills,
+      skillRoots: workspace.skillRoots,
       home: AbsolutePath.make(global.home),
-      profile: process.env.OPENCODE_PROFILE,
-      policyDir: process.env.OPENCODE_HOME_MEMORY_POLICY_DIR,
-      lock: lockFor(directory),
+      stateKey: workspace.key,
+      sessionLocation: directory,
+      policyDir: workspace.policyDir,
+      matches: (sessionDirectory) => HomeGroups.resolveWorkspace(registry, sessionDirectory).key === workspace.key,
+      lock: lockFor(workspace.key),
       config,
     }).pipe(
       Effect.catchCauseIf(
@@ -239,9 +259,13 @@ export function runMaintenance(deps: {
   readonly session: MaintenanceSession
   readonly directory: string
   readonly skills: string
+  readonly skillRoots?: readonly string[]
   readonly home: AbsolutePath
+  readonly stateKey?: string
   readonly profile?: string
   readonly policyDir?: string
+  readonly sessionLocation?: string
+  readonly matches?: (directory: string) => boolean
   readonly lock?: Semaphore.Semaphore
   readonly config?: Config.Interface
 }) {
@@ -255,7 +279,7 @@ export function runMaintenance(deps: {
     }
     const created = yield* deps.session.create({
       title: "Memory maintenance",
-      location: { directory: deps.home },
+      location: { directory: AbsolutePath.make(deps.sessionLocation ?? deps.directory) },
       metadata: { [MAINTENANCE_METADATA_KEY]: true },
     })
     yield* deps.session.update({ sessionID: created.id, archived: true })
@@ -263,17 +287,35 @@ export function runMaintenance(deps: {
   })
 
   const collect = Effect.fnUntraced(function* (since: number, exclude: SessionID | undefined) {
-    const page = yield* deps.session.list({
-      parentID: null,
-      order: "desc",
-      limit: 100,
-    })
-    const recent = page.data.filter(
-      (session) =>
-        session.id !== exclude &&
-        !isMaintenanceSession(session.metadata) &&
-        DateTime.toEpochMillis(session.time.updated) > since,
-    )
+    const recent: Array<{
+      readonly id: SessionID
+      readonly title?: string
+      readonly location: { readonly directory: string }
+      readonly time: { readonly updated: ReturnType<typeof DateTime.makeUnsafe> }
+      readonly metadata?: Readonly<Record<string, unknown>>
+    }> = []
+    let cursor: Session.ListCursor | undefined
+    let done = false
+    for (let pageIndex = 0; pageIndex < 200 && !done; pageIndex++) {
+      const page = yield* deps.session.list({
+        parentID: null,
+        order: "desc",
+        limit: 100,
+        ...(cursor === undefined ? {} : { cursor }),
+      })
+      for (const session of page.data) {
+        if (DateTime.toEpochMillis(session.time.updated) <= since) {
+          done = true
+          break
+        }
+        if (session.id === exclude || isMaintenanceSession(session.metadata)) continue
+        if (deps.matches && !deps.matches(session.location.directory)) continue
+        recent.push(session)
+      }
+      const next = page.cursor?.next
+      if (!next || page.data.length === 0) break
+      cursor = next
+    }
     const sections = yield* Effect.forEach(recent, (session) =>
       deps.session.context({ sessionID: session.id }).pipe(
         Effect.map((messages) =>
@@ -295,7 +337,7 @@ export function runMaintenance(deps: {
   })
 
   const body = Effect.gen(function* () {
-    const context = yield* profileContext(deps.profile, deps.policyDir)
+    const context = yield* workspaceContext(deps.profile, deps.stateKey, deps.policyDir)
     const key = context.stateKey
     const now = yield* Clock.currentTimeMillis
     const state = decodeState(yield* deps.storage.get(key)).pipe(Option.getOrUndefined)
@@ -304,7 +346,7 @@ export function runMaintenance(deps: {
     if (now - state.last < DAY) return
     const transcripts = yield* collect(state.last, state.session)
     if (transcripts.length === 0) return yield* deps.storage.set(key, { ...state, last: now })
-    const input = yield* loadMaintenanceInput(deps.home, deps.skills, context.policyDir)
+    const input = yield* loadMaintenanceInput(deps.home, deps.skills, context.policyDir, deps.skillRoots)
     const session = yield* prepareMaintenanceSession(state.pending)
     // Remember an unprompted session without advancing `last` so repeated prompt failures don't orphan sessions.
     if (state.pending !== session) {
@@ -328,8 +370,9 @@ export function runMaintenance(deps: {
             ),
           )
     }
+    const skillLabel = deps.skillRoots && deps.skillRoots.length > 0 ? deps.skillRoots.join(", ") : deps.skills
     const text = input.policy
-      ? policyPrompt(deps.directory, deps.skills, input.policy, input.allowed, transcripts)
+      ? policyPrompt(deps.directory, skillLabel, input.policy, input.allowed, transcripts)
       : fallbackPrompt(deps.directory, deps.skills, transcripts)
     yield* deps.session.prompt({
       sessionID: session,

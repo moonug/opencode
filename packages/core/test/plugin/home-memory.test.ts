@@ -502,6 +502,88 @@ describe("HomeMemoryPlugin", () => {
     }),
   )
 
+  it.live("scopes maintenance to sessions of one group workspace", () =>
+    Effect.gen(function* () {
+      const root = yield* tmpdirScoped()
+      const personal = path.join(root.path, "personal")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(personal, { recursive: true })
+        await fs.writeFile(path.join(personal, "sleep.md"), "GROUP_POLICY\n")
+        await fs.writeFile(path.join(personal, "sleep-skills.txt"), "\n")
+      })
+      const store = new Map<string, unknown>([
+        ["state/global", { last: 7 }],
+        ["state/group/work", { last: 0 }],
+      ])
+      const storage: HomeMemoryPlugin.MaintenanceStorage = {
+        get: (key) => Effect.sync(() => store.get(key) as never),
+        set: (key, value) => Effect.sync(() => void store.set(key, value)),
+      }
+      const prompted: string[] = []
+      const readSessions: string[] = []
+      const message = (id: string, text: string) =>
+        SessionMessage.User.make({
+          id: SessionMessage.ID.make(id),
+          type: "user",
+          text,
+          time: { created: DateTime.makeUnsafe(1000) },
+        })
+      const session = {
+        list: () =>
+          Effect.succeed({
+            data: [
+              {
+                id: SessionID.make("ses_work"),
+                title: "Work",
+                location: { directory: "/work/project" },
+                time: { updated: DateTime.makeUnsafe(Date.now() - 1000) },
+              },
+              {
+                id: SessionID.make("ses_personal"),
+                title: "Personal",
+                location: { directory: "/personal/project" },
+                time: { updated: DateTime.makeUnsafe(Date.now() - 2000) },
+              },
+            ],
+          }),
+        context: ({ sessionID }: { readonly sessionID: SessionID }) => {
+          readSessions.push(sessionID)
+          return Effect.succeed(
+            sessionID === SessionID.make("ses_work")
+              ? [message("msg_work", "WORK_GROUP_FACT")]
+              : [message("msg_personal", "PERSONAL_GROUP_FACT")],
+          )
+        },
+        get: () => Effect.succeed({ id: SessionID.make("ses_maint"), time: {} }),
+        create: () => Effect.succeed({ id: SessionID.make("ses_group_maint") }),
+        update: () => Effect.void,
+        prompt: ({ text }: { readonly text: string }) =>
+          Effect.sync(() => {
+            prompted.push(text)
+          }),
+      } as unknown as HomeMemoryPlugin.MaintenanceSession
+      yield* HomeMemoryPlugin.runMaintenance({
+        storage,
+        session,
+        directory: "/work/repo",
+        skills: path.join(root.path, "skills"),
+        skillRoots: [path.join(root.path, "skills")],
+        home: AbsolutePath.make(root.path),
+        stateKey: "state/group/work",
+        sessionLocation: "/work/repo",
+        policyDir: personal,
+        matches: (directory) => directory.startsWith("/work/"),
+      })
+      expect(readSessions).toEqual(["ses_work"])
+      expect(prompted).toHaveLength(1)
+      expect(prompted[0]).toContain("GROUP_POLICY")
+      expect(prompted[0]).toContain("WORK_GROUP_FACT")
+      expect(prompted[0]).not.toContain("PERSONAL_GROUP_FACT")
+      expect(store.get("state/global")).toEqual({ last: 7 })
+      expect(store.get("state/group/work")).toMatchObject({ session: "ses_group_maint" })
+    }),
+  )
+
   it.live("treats a malformed skill list as empty and rejects escaping skill paths", () =>
     Effect.gen(function* () {
       const root = yield* tmpdirScoped()
