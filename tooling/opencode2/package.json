@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "status": "bun main.ts",
+    "test": "bun test"
+  }
+}

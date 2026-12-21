@@ -38,3 +38,8 @@ tsconfig.tsbuildinfo
 
 # Legal drafts pending review are kept outside the repository; never copy them in.
 legal-drafts-private/
+
+# Local vibe workspace: personal notes, snapshots, one-off scripts
+vibe/*.md
+vibe/*.json
+vibe/*.ts

@@ -1,0 +1,9 @@
+--- a/planning/v2/system-prompt.ts
++++ b/planning/v2/system-prompt.ts
+@@ -12,5 +12,5 @@
+       if (!directory || directory.includes("\n")) return part
+       return { ...part, text: `<system-reminder>\nYou are in Plan mode. Do not create or update plan files unless the user explicitly asks you to; when they do, write them only in:\n${directory}\n\nDo not modify any other files or ask a subagent to do so.\n\nSubmit the full plan with the plan_review tool, not in chat. Revise annotations and call plan_review again. An empty diff approves the plan and switches to the build agent. Do not implement changes before approval.\n</system-reminder>` }
+     }),
+-  }))
++  })) as typeof event.messages
+ }
